@@ -319,8 +319,8 @@ Khusus Docker (`docker-compose.yml`): `DOMAIN` (profil caddy), `CLOUDFLARE_TUNNE
   native: di Android lewat aplikasi .apk, di iPhone lewat CallKit, yang butuh Mac dan akun Apple Developer. Di iPhone
   notifikasinya juga hanya berbunyi sekali.
 * Di iPhone, bila pindah aplikasi saat menelepon, kamera mati dan suara bisa ikut terhenti sampai kembali ke VCall.
-  Jendela mengambang juga belum diizinkan Apple untuk aplikasi web di Layar Utama; bila iPhone menolaknya, tombolnya
-  disembunyikan.
+  Jendela mengambang di aplikasi web Layar Utama dilaporkan ditolak iPhone (iOS 18). VCall tetap mencobanya; bila
+  ditolak, tombolnya disembunyikan.
 * Notifikasi di Android butuh layanan Google Play (ROM global). Tablet ber-ROM China tanpa layanan Google tidak menerima
   panggilan saat VCall tertutup.
 * Maksimal 4 orang per panggilan, karena setiap HP terhubung langsung ke setiap HP lain.
