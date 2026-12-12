@@ -1,7 +1,7 @@
 /* VCall service worker: notifikasi panggilan masuk, dan cache kecil supaya aplikasi cepat terbuka. */
 'use strict';
 
-const CACHE = 'vcall-v3';
+const CACHE = 'vcall-v4';
 const SHELL = [
   '/',
   '/style.css',
@@ -78,6 +78,14 @@ self.addEventListener('push', (e) => {
   e.waitUntil(showCallNotification(d));
 });
 
+// VCall masih terbuka tapi tertutup aplikasi lain: halaman meminta notifikasi yang sama seperti dari push.
+self.addEventListener('message', (e) => {
+  const m = e.data;
+  const from = e.source && e.source.url ? new URL(e.source.url).origin : '';
+  if (from !== self.location.origin || !m || m.type !== 'notify' || !m.payload) return;
+  e.waitUntil(showCallNotification(m.payload));
+});
+
 async function showCallNotification(d) {
   const from = d.fromName || 'Seseorang';
   const kind = d.video ? 'video' : 'suara';
@@ -120,7 +128,7 @@ self.addEventListener('notificationclick', (e) => {
   const d = n.data || {};
   n.close();
   if (e.action === 'decline') {
-    e.waitUntil(callAction(d, 'decline'));
+    e.waitUntil(Promise.all([callAction(d, 'decline'), tellPages({ type: 'call-declined', callId: d.callId })]));
     return;
   }
   e.waitUntil(openApp(d.kind === 'invite' ? d.callId : '', e.action === 'answer'));
@@ -129,8 +137,14 @@ self.addEventListener('notificationclick', (e) => {
 // Notifikasi panggilan diusap: berhenti berdering, pemanggil tetap menunggu sampai waktunya habis.
 self.addEventListener('notificationclose', (e) => {
   const d = e.notification.data || {};
-  if (d.kind === 'invite') e.waitUntil(callAction(d, 'seen'));
+  if (d.kind === 'invite') e.waitUntil(Promise.all([callAction(d, 'seen'), tellPages({ type: 'call-silenced', callId: d.callId })]));
 });
+
+/** VCall yang masih terbuka di latar belakang ikut berhenti berdering. */
+async function tellPages(msg) {
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const w of wins) if (new URL(w.url).origin === self.location.origin) w.postMessage(msg);
+}
 
 function callAction(d, action) {
   if (!d.callId || !d.token) return Promise.resolve();

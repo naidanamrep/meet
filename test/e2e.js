@@ -28,6 +28,11 @@ const NAMES = {
   'orang.asing@example.com': 'Orang Asing',
 };
 const OUT = path.join(__dirname, '..', 'test-output');
+// Kunci "perangkat" untuk layanan push tiruan (test/fake-push.js): isi notifikasi dari server bisa dibuka dan diperiksa.
+const pushEcdh = crypto.createECDH('prime256v1');
+pushEcdh.generateKeys();
+const PUSH_KEY = { priv: pushEcdh.getPrivateKey('base64url'), pub: pushEcdh.getPublicKey('base64url'), auth: crypto.randomBytes(16).toString('base64url') };
+const pushSub = (name, base = 'https://fcm.googleapis.com/fcm/send/') => ({ endpoint: base + name, keys: { p256dh: PUSH_KEY.pub, auth: PUSH_KEY.auth } });
 fs.mkdirSync(OUT, { recursive: true });
 
 const results = [];
@@ -135,9 +140,10 @@ const fakeServer = http.createServer(async (req, res) => {
 let dataDir = '';
 
 function startServer(extraEnv = {}, port = PORT) {
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fake-push.js'), path.join(__dirname, '..', 'server.js')], {
     env: {
       ...process.env,
+      FAKE_PUSH_KEY: JSON.stringify(PUSH_KEY),
       PORT: String(port),
       DATA_DIR: dataDir,
       STUN_URLS: 'stun:127.0.0.1:3478',
@@ -259,6 +265,12 @@ async function befriend(a, b) {
   const r = await b.wait((m) => m.type === 'friend-result' && m.email === a.email);
   assert(r.result === 'friends', 'belum berteman: ' + r.result);
 }
+
+/** Notifikasi yang diterima layanan push tiruan untuk satu alamat langganan, urut waktu. */
+const pushesTo = (name) => serverLog.split('\n')
+  .filter((l) => l.startsWith('[fake-push] '))
+  .map((l) => JSON.parse(l.slice(12)))
+  .filter((p) => p.to === name);
 
 const silentFor = async (client, pred, ms) => {
   await sleep(ms);
@@ -386,7 +398,9 @@ async function shot(page, file) {
   let server = startServer();
   await waitReady(0);
 
+  // channel 'chromium': Chromium lengkap (headless baru), yang mendukung notifikasi service worker.
   const browser = await chromium.launch({
+    channel: 'chromium',
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
   });
 
@@ -556,7 +570,7 @@ async function shot(page, file) {
       await shot(iqoo, '12-iqoo-panggilan-masuk.png');
       await iqoo.click('#acceptBtn');
       const cancel = await ibuTablet.wait((m) => m.type === 'cancel' && m.callId === inv.callId);
-      assert(cancel.reason === 'elsewhere', 'perangkat kedua tidak diberi tahu bahwa sudah dijawab: ' + JSON.stringify(cancel));
+      assert(cancel.reason === 'elsewhere' && cancel.how === 'answered', 'perangkat kedua tidak diberi tahu bahwa sudah dijawab: ' + JSON.stringify(cancel));
       await waitConnected(iphone, 1);
       await waitConnected(iqoo, 1);
       await waitRemoteVideo(iphone);
@@ -572,6 +586,56 @@ async function shot(page, file) {
       await shot(iqoo, '14-iqoo-dalam-panggilan.png');
       ibuTablet.send({ type: 'logout' });
       assert((await ibuTablet.closed) === 4006, 'keluar tidak ditutup 4006');
+    });
+
+    await step('Ketuk jendela kecil: video ditukar. Geser jendela kecil: pindah ke pojok terdekat', async () => {
+      const layout = () => iphone.evaluate(() => {
+        const call = document.querySelector('#call');
+        const local = document.querySelector('#localVideo');
+        const tile = [...window.__vcall.state.call.peers.values()][0].tile.root;
+        return {
+          swapped: call.classList.contains('swapped'),
+          corner: call.dataset.corner,
+          localPip: local.classList.contains('pip'),
+          localFull: local.classList.contains('full'),
+          remotePip: tile.classList.contains('pip'),
+        };
+      });
+      const drag = async (sel, x, y) => {
+        const b = await iphone.locator(sel).boundingBox();
+        await iphone.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        await iphone.mouse.down();
+        await iphone.mouse.move(x, y, { steps: 8 });
+        await iphone.mouse.up();
+        await sleep(400); // animasi meluncur ke pojok
+        return iphone.locator(sel).boundingBox();
+      };
+      let l = await layout();
+      assert(l.localPip && !l.localFull && !l.remotePip && !l.swapped && l.corner === 'br', 'awal: kamera sendiri seharusnya kecil di kanan bawah ' + JSON.stringify(l));
+      await iphone.tap('#localVideo');
+      l = await layout();
+      assert(l.swapped && l.localFull && l.remotePip && !l.localPip, 'ketukan tidak menukar video: ' + JSON.stringify(l));
+      assert(!(await iphone.evaluate(() => document.querySelector('#call').classList.contains('idle'))), 'ketukan menyembunyikan tombol');
+      await shot(iphone, '24-iphone-video-ditukar.png');
+      const b = await drag('#grid .tile.pip', 70, 220);
+      l = await layout();
+      assert(l.swapped && l.corner === 'tl', 'geser ke kiri atas gagal: ' + JSON.stringify(l));
+      assert(b.x <= 20 && b.y <= 120, 'jendela kecil tidak menempel di kiri atas: ' + JSON.stringify(b));
+      assert((await iphone.evaluate(() => localStorage.getItem('vcall.pipCorner'))) === '"tl"', 'posisi tidak diingat');
+      await iphone.tap('#grid .tile.pip');
+      l = await layout();
+      assert(!l.swapped && l.localPip && !l.remotePip, 'ketukan kedua tidak menukar kembali: ' + JSON.stringify(l));
+      const back = await drag('#localVideo', 380, 760);
+      assert((await layout()).corner === 'br' && back.x + back.width >= 380, 'kembali ke kanan bawah gagal');
+
+      // Jendela mengambang di Android: video Ayah tetap tampil saat membuka aplikasi lain.
+      await showControls(iqoo);
+      assert(await iqoo.isVisible('#pipBtn'), 'tombol jendela mengambang tidak tampil');
+      await iqoo.click('#pipBtn');
+      await iqoo.waitForFunction(() => !!document.pictureInPictureElement && !!document.pictureInPictureElement.closest('#grid'), null, { timeout: 3000 });
+      await setHidden(iqoo, true);
+      await setHidden(iqoo, false);
+      await iqoo.waitForFunction(() => !document.pictureInPictureElement, null, { timeout: 3000 });
     });
 
     await step('Gestur kembali di tengah panggilan tidak menutup panggilan', async () => {
@@ -765,6 +829,79 @@ async function shot(page, file) {
       await iqoo.click('#settingsSheet .icon-btn[data-close]');
     });
 
+    await step('Nada dering: tiga pilihan di pengaturan, pilihan diingat', async () => {
+      await iqoo.click('#settingsBtn');
+      await iqoo.waitForSelector('#settingsSheet:not([hidden])');
+      const names = await iqoo.$$eval('#ringtoneList .row-title', (xs) => xs.map((x) => x.textContent));
+      assert(names.join(',') === 'Klasik,Marimba,Digital', 'pilihan nada dering: ' + names.join(','));
+      assert(await iqoo.isChecked('#ringtoneList input[value="klasik"]'), 'Klasik seharusnya bawaan');
+      await iqoo.click('#ringtoneList label:has-text("Marimba")');
+      assert((await iqoo.evaluate(() => localStorage.getItem('vcall.ringtone'))) === '"marimba"', 'pilihan tidak tersimpan');
+      await iqoo.locator('#ringtoneList').scrollIntoViewIfNeeded();
+      await shot(iqoo, '25-iqoo-nada-dering.png');
+      await iqoo.click('#settingsSheet .icon-btn[data-close]');
+      await iqoo.waitForSelector('#settingsSheet', { state: 'hidden' });
+      await iqoo.click('#settingsBtn');
+      await iqoo.waitForSelector('#settingsSheet:not([hidden])');
+      assert(await iqoo.isChecked('#ringtoneList input[value="marimba"]'), 'pilihan tidak diingat');
+      await iqoo.click('#settingsSheet .icon-btn[data-close]');
+      await iqoo.waitForSelector('#settingsSheet', { state: 'hidden' });
+    });
+
+    await step('Panggilan masuk saat VCall tertutup aplikasi lain: notifikasi berdering dengan Tolak dan Jawab', async () => {
+      await pad.context().grantPermissions(['notifications'], { origin: BASE });
+      assert((await pad.evaluate(() => Notification.permission)) === 'granted', 'izin notifikasi');
+      await pad.evaluate(() => navigator.serviceWorker.ready);
+      const notes = () => pad.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready;
+        return (await reg.getNotifications({ tag: 'vcall-call' }))
+          .map((n) => ({ title: n.title, body: n.body, actions: (n.actions || []).map((a) => a.action), ...n.data }));
+      });
+      const waitNote = async (pred, what) => {
+        for (let i = 0; i < 50; i++) {
+          if (pred(await notes())) return notes();
+          await sleep(100);
+        }
+        throw new Error(what + ': ' + JSON.stringify(await notes()));
+      };
+      const ring = async () => {
+        await iqoo.click('#peerList li.contact:has-text("Kakak") button[aria-label^="Panggilan suara"]');
+        await pad.waitForSelector('#incoming:not([hidden])', { timeout: 5000 });
+        await setHidden(pad, true); // Kakak pindah ke aplikasi lain
+        const [n] = await waitNote((l) => l.length === 1 && l[0].kind === 'invite', 'notifikasi panggilan tidak muncul');
+        assert(n.title === 'Ibu' && n.body === 'Panggilan suara masuk', 'isi notifikasi: ' + JSON.stringify(n));
+        assert(n.actions.join(',') === 'decline,answer', 'tombol di notifikasi: ' + n.actions);
+        assert(await pad.evaluate(() => window.__vcall.state.conn === 'online'), 'koneksi diputus selagi berdering');
+        return n;
+      };
+
+      // Tombol Tolak di notifikasi (yang dikirim service worker ke server).
+      const n1 = await ring();
+      assert((await postAction({ callId: n1.callId, token: n1.token, device: n1.device, action: 'decline' })).status === 200, 'Tolak ditolak server');
+      await waitHome(iqoo);
+      assert((await toastText(iqoo)) === 'Kakak menolak panggilan', 'pemanggil tidak diberi tahu: ' + (await toastText(iqoo)));
+      await pad.waitForFunction(() => !window.__vcall.state.incoming && window.__vcall.state.conn !== 'online', null, { timeout: 3000 });
+      await waitNote((l) => l.length === 0, 'notifikasi berdering tidak ditutup');
+      await setHidden(pad, false);
+      await waitOnline(pad);
+
+      // Notifikasi diusap: berhenti berdering tapi masih bisa dijawab. Ibu menyerah: jadi panggilan tak terjawab.
+      const n2 = await ring();
+      await pad.evaluate((callId) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'call-silenced', callId } })), n2.callId);
+      assert(await pad.evaluate(() => !!window.__vcall.state.incoming && window.__vcall.state.incoming.notifyTimer === null), 'notifikasi diusap: dering tidak berhenti');
+      await showControls(iqoo);
+      await iqoo.click('#endBtn');
+      await waitHome(iqoo);
+      const [m] = await waitNote((l) => l.length === 1 && l[0].kind === 'missed', 'notifikasi tak terjawab tidak muncul');
+      assert(m.title === 'Panggilan suara tak terjawab' && m.body === 'Ibu', 'isi notifikasi tak terjawab: ' + JSON.stringify(m));
+      await pad.waitForFunction(() => !window.__vcall.state.incoming && window.__vcall.state.conn !== 'online', null, { timeout: 3000 });
+      await setHidden(pad, false);
+      await waitOnline(pad);
+      await sleep(300);
+      assert((await notes()).some((x) => x.kind === 'missed'), 'notifikasi tak terjawab ikut hilang saat aplikasi dibuka');
+      await pad.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).forEach((n) => n.close()));
+    });
+
     // ----- login dan protokol server (tanpa browser) -----
     await step('Login: kode salah 5 kali membatalkan login; tautan login tidak bisa dipakai dua kali', async () => {
       const r = await rawLogin(RAW[0], 'rawdevcode01', { sameBrowser: false, autoCode: false });
@@ -863,9 +1000,85 @@ async function shot(page, file) {
       assert((await postAction({ callId: 'rawnotif0001', token: i1.token, device: rb.id, action: 'decline' })).status === 200, 'token benar ditolak');
       const rej = await ra.wait((m) => m.type === 'reject');
       assert(rej.user === RAW[1], 'penolakan dari orang yang salah');
+      const stop = await rb4.wait((m) => m.type === 'cancel' && m.callId === 'rawnotif0001');
+      assert(stop.reason === 'declined', 'aplikasi di perangkat yang menolak tidak diminta berhenti berdering: ' + JSON.stringify(stop));
       ra.send({ type: 'leave', callId: 'rawnotif0001' });
       rb4.close();
       await rb4.closed;
+    });
+
+    await step('Protokol: push dicoba ulang saat layanan push gangguan, diulang tiap 5 detik di Android, sekali di iPhone', async () => {
+      const setSub = async (id, token, sub) => {
+        const c = rawClient(id, token);
+        await c.open;
+        await c.wait(isWelcome);
+        c.send({ type: 'push-sub', sub });
+        await sleep(150);
+        c.close();
+        await c.closed;
+      };
+      // Dua perangkat milik orang yang sama, keduanya tertutup: Android (layanan push sempat gangguan) dan iPhone.
+      await setSub(rb.id, rb.token, pushSub('flaky-b1'));
+      const second = await rawLogin(RAW[1], 'rawdevB00002');
+      await setSub('rawdevB00002', second.token, pushSub('apple-b2', 'https://web.push.apple.com/'));
+      ra.send({ type: 'join', callId: 'rawpush00001', create: true });
+      await ra.wait((m) => m.type === 'room' && m.callId === 'rawpush00001');
+      ra.send({ type: 'invite', to: RAW[1], callId: 'rawpush00001', video: true });
+      const st = await ra.wait((m) => m.type === 'invite-status' && m.callId === 'rawpush00001', 8000);
+      assert(st.status === 'pushed', 'status ' + st.status);
+      const flaky = pushesTo('flaky-b1');
+      assert(flaky.map((p) => p.status).join(',') === '503,503,201', 'tidak dicoba ulang: ' + JSON.stringify(flaky));
+      assert(flaky.every((p) => p.type === 'invite' && p.urgency === 'high' && p.ttl === '45' && !p.error), 'isi push salah: ' + JSON.stringify(flaky));
+      await sleep(6000);
+      assert(pushesTo('flaky-b1').length >= 4, 'Android tidak dibunyikan ulang');
+      assert(pushesTo('apple-b2').length === 1, 'iPhone dikirimi lebih dari sekali: ' + pushesTo('apple-b2').length);
+      ra.send({ type: 'cancel', to: RAW[1], callId: 'rawpush00001' });
+      await sleep(300);
+      assert(pushesTo('flaky-b1').at(-1).type === 'missed' && pushesTo('apple-b2').at(-1).type === 'missed', 'notifikasi tak terjawab tidak dikirim');
+      ra.send({ type: 'leave', callId: 'rawpush00001' });
+      const b2 = rawClient('rawdevB00002', second.token);
+      await b2.open;
+      await b2.wait(isWelcome);
+      b2.send({ type: 'logout' });
+      await b2.closed;
+    });
+
+    await step('Protokol: VCall yang sedang berdering ditutup sistem: dering menyusul lewat push, kecuali sudah didiamkan', async () => {
+      const ring = async (callId, endpoint) => {
+        const b = rawClient(rb.id, rb.token);
+        await b.open;
+        await b.wait(isWelcome);
+        b.send({ type: 'push-sub', sub: pushSub(endpoint) });
+        ra.send({ type: 'join', callId, create: true });
+        await ra.wait((m) => m.type === 'room' && m.callId === callId);
+        ra.send({ type: 'invite', to: RAW[1], callId, video: false });
+        const inv = await b.wait((m) => m.type === 'invite' && m.callId === callId);
+        b.send({ type: 'ringing', to: inv.from, callId });
+        return { b, inv };
+      };
+      const r1 = await ring('rawpush00002', 'closed-b3');
+      await sleep(3500);
+      assert(pushesTo('closed-b3').length === 0, 'push dikirim padahal aplikasi sedang berdering');
+      r1.b.close(); // sistem menutup VCall
+      await r1.b.closed;
+      await sleep(1000);
+      assert(pushesTo('closed-b3').length === 0, 'push terlalu cepat: aplikasi mungkin hanya menyambung ulang');
+      await sleep(2600);
+      const p3 = pushesTo('closed-b3');
+      assert(p3.length === 1 && p3[0].type === 'invite', 'dering tidak menyusul lewat push: ' + JSON.stringify(p3));
+      ra.send({ type: 'cancel', to: RAW[1], callId: 'rawpush00002' });
+      await sleep(300);
+      assert(pushesTo('closed-b3').at(-1).type === 'missed', 'notifikasi tak terjawab tidak dikirim');
+      ra.send({ type: 'leave', callId: 'rawpush00002' });
+
+      const r2 = await ring('rawpush00003', 'quiet-b4');
+      assert((await postAction({ callId: 'rawpush00003', token: r2.inv.token, device: rb.id, action: 'seen' })).status === 200, 'notifikasi diusap ditolak');
+      r2.b.close();
+      await r2.b.closed;
+      await sleep(3600);
+      assert(pushesTo('quiet-b4').length === 0, 'panggilan yang sudah didiamkan berbunyi lagi');
+      ra.send({ type: 'cancel', to: RAW[1], callId: 'rawpush00003' });
+      ra.send({ type: 'leave', callId: 'rawpush00003' });
     });
 
     await step('Protokol: ping dibalas; join "restore" mencatat ulang tanpa memberi tahu anggota lain; bye diteruskan', async () => {
@@ -979,7 +1192,8 @@ async function shot(page, file) {
     });
 
     await step('Tidak ada error JavaScript di halaman', async () => {
-      const real = pageErrors.filter((e) => !/favicon|WebSocket connection|Failed to load resource/.test(e));
+      // Konteks Playwright selalu mode penyamaran, dan di sana Chrome tidak menyediakan Push API.
+      const real = pageErrors.filter((e) => !/favicon|WebSocket connection|Failed to load resource|Push API in incognito/.test(e));
       assert(real.length === 0, real.join('\n'));
     });
   } catch (e) {

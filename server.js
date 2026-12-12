@@ -41,7 +41,7 @@ const INVITE_TTL_MS = 50_000;       // undangan dianggap basi setelah ini
 const ACK_TIMEOUT_MS = 3_000;       // tidak ada "berdering" → kirim juga lewat push
 const RECONNECT_GRACE_MS = 30_000;  // jeda bila koneksi sinyal putus di tengah panggilan
 const PING_INTERVAL_MS = 25_000;
-const RING_REPEAT_MS = 8_000;       // notifikasi panggilan diulang supaya HP Android terus berdering
+const RING_REPEAT_MS = 5_000;       // notifikasi panggilan diulang supaya HP Android terus berdering
 const LOGIN_TTL_MS = 10 * 60_000;   // batas waktu menyelesaikan login Google
 const DEVICE_MAX_AGE_MS = 180 * 24 * 3600_000;
 const MAX_DEVICES_PER_USER = 8;
@@ -793,7 +793,7 @@ async function loginClaim(req, res) {
 const online = new Map();
 /** callId -> Set<id perangkat> */
 const rooms = new Map();
-/** id perangkat penerima -> { callId, from, fromUser, fromName, toUser, video, token, ts, acked, pushed, ackTimer, ringTimer } */
+/** id perangkat penerima -> { callId, from, fromUser, fromName, toUser, video, token, ts, acked, pushed, silenced, ackTimer, ringTimer } */
 const invites = new Map();
 /** id -> timer: anggota panggilan yang koneksi sinyalnya putus sementara */
 const graceTimers = new Map();
@@ -841,28 +841,44 @@ function validSub(sub) {
 }
 const cleanSub = (sub) => ({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
 
-async function sendPush(id, payload) {
+/** Jeda sebelum mencoba lagi bila layanan push gangguan sesaat (jaringan, HTTP 429 atau 5xx). */
+const PUSH_RETRY_MS = [700, 1500];
+
+/**
+ * Kirim notifikasi ke perangkat. Bila `stillWanted` diberikan (undangan panggilan), kegagalan sesaat dicoba lagi
+ * dengan jeda bertahap selama undangannya masih berlaku.
+ */
+async function sendPush(id, payload, stillWanted = null) {
   const d = db.devices[id];
   const sub = d && d.sub;
   if (!sub) return false;
-  let status = 0;
-  try {
-    status = await pusher.send(sub, JSON.stringify(payload), {
-      ttl: payload.type === 'invite' ? 45 : 6 * 3600,
-      urgency: 'high',
-      topic: 'vcall-call', // pesan baru menggantikan yang belum terkirim
-    });
-  } catch (e) {
-    console.warn('[push] gagal:', e.message);
-    return false;
+  const tries = stillWanted ? 1 + PUSH_RETRY_MS.length : 1;
+  for (let i = 0; i < tries; i++) {
+    if (i) {
+      await sleep(PUSH_RETRY_MS[i - 1]);
+      if (d.sub !== sub || !stillWanted()) return false;
+    }
+    let status = 0;
+    try {
+      status = await pusher.send(sub, JSON.stringify(payload), {
+        ttl: payload.type === 'invite' ? 45 : 6 * 3600,
+        urgency: 'high',
+        topic: 'vcall-call', // pesan baru menggantikan yang belum terkirim
+      });
+    } catch (e) {
+      console.warn('[push] gagal:', e.message);
+      continue;
+    }
+    if (status >= 200 && status < 300) return true;
+    if ((status === 404 || status === 410) && d.sub === sub) {
+      d.sub = null; // langganan sudah tidak berlaku
+      markDirty();
+      broadcastPeers();
+      return false;
+    }
+    console.warn(`[push] ditolak layanan push: HTTP ${status}`);
+    if (status !== 429 && status < 500) return false; // kesalahan yang tidak akan hilang bila diulang
   }
-  if (status >= 200 && status < 300) return true;
-  if ((status === 404 || status === 410) && d.sub === sub) {
-    d.sub = null; // langganan sudah tidak berlaku
-    markDirty();
-    broadcastPeers();
-  }
-  console.warn(`[push] ditolak layanan push: HTTP ${status}`);
   return false;
 }
 
@@ -872,14 +888,14 @@ const invitePush = (inv, id) => ({ type: 'invite', callId: inv.callId, fromName:
 async function pushInvite(id, inv) {
   if (inv.pushed) return true;
   inv.pushed = true;
-  const ok = await sendPush(id, invitePush(inv, id));
+  const ok = await sendPush(id, invitePush(inv, id), () => invites.get(id) === inv);
   if (!ok) inv.pushed = false;
   else startRing(id, inv);
   return ok;
 }
 
 /**
- * Notifikasi web hanya berbunyi sekali. Di Android notifikasi yang sama dikirim ulang tiap 8 detik
+ * Notifikasi web hanya berbunyi sekali. Di Android notifikasi yang sama dikirim ulang tiap 5 detik
  * (tag sama, menggantikan yang lama) supaya HP terus berdering seperti telepon biasa.
  * iPhone dikirimi sekali saja: di sana notifikasi pengganti bisa menumpuk.
  */
@@ -896,6 +912,20 @@ function startRing(id, inv) {
 function stopRing(inv) {
   clearInterval(inv.ringTimer);
   inv.ringTimer = null;
+}
+
+/**
+ * Perangkat yang sedang berdering lewat aplikasi terputus (aplikasi ditutup sistem, layar dikunci lama, sinyal
+ * hilang). Bila tidak tersambung lagi dalam beberapa detik, dering diteruskan lewat notifikasi push.
+ */
+function ringByPushWhenGone(id) {
+  const inv = invites.get(id);
+  if (!inv || inv.pushed || inv.silenced || Date.now() - inv.ts > INVITE_TTL_MS - 10_000) return;
+  inv.acked = false;
+  clearTimeout(inv.ackTimer);
+  inv.ackTimer = setTimeout(() => {
+    if (invites.get(id) === inv && !inv.acked && !online.has(id) && rooms.has(inv.callId)) pushInvite(id, inv);
+  }, ACK_TIMEOUT_MS);
 }
 
 function dropInvite(id, inv, { notifyMissed = false } = {}) {
@@ -921,7 +951,7 @@ function settleGroup(callId, toUser, exceptId, how) {
     if (id === exceptId) continue;
     const pushed = inv.pushed;
     dropInvite(id, inv);
-    deliver(id, { type: 'cancel', callId, from: inv.from, fromName: inv.fromName, reason: 'elsewhere' });
+    deliver(id, { type: 'cancel', callId, from: inv.from, fromName: inv.fromName, reason: 'elsewhere', how });
     if (pushed) sendPush(id, { type: 'handled', callId, fromName: inv.fromName, video: inv.video, how });
   }
 }
@@ -1111,8 +1141,11 @@ async function callAction(req, res) {
       dropInvite(id, inv);
       settleGroup(callId, inv.toUser, id, 'declined');
       deliver(inv.from, { type: 'reject', callId, from: id, user: inv.toUser, fromName: nameOfUser(inv.toUser) });
+      // VCall di perangkat ini mungkin masih terbuka di latar belakang dan ikut berdering: hentikan juga.
+      deliver(id, { type: 'cancel', callId, from: inv.from, fromName: inv.fromName, reason: 'declined' });
     } else {
       inv.acked = true;
+      inv.silenced = true; // notifikasi diusap: jangan dibunyikan lagi
       stopRing(inv);
     }
     return sendText(res, 200, 'ok');
@@ -1220,6 +1253,7 @@ function onClientMessage(me, m) {
 
 function onDisconnect(me) {
   online.delete(me.id);
+  if (!me.loggedOut) ringByPushWhenGone(me.id);
   const callId = roomOf(me.id);
   if (callId && !me.loggedOut) {
     // Beri kesempatan menyambung ulang (mis. pindah Wi-Fi → data seluler) tanpa memutus panggilan.

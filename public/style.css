@@ -278,18 +278,32 @@ input.inline-input { width: 46%; max-width: 220px; height: 40px; padding: 0 10px
 
 .hero { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #111317; }
 
-.self {
-  position: absolute; z-index: 3;
-  right: calc(12px + var(--safe-r)); bottom: calc(108px + var(--safe-b));
-  width: 28vw; max-width: 150px; aspect-ratio: 3 / 4; height: auto;
-  object-fit: cover; border-radius: 14px; background: #1b1e24;
-}
+.self { position: absolute; object-fit: cover; background: #1b1e24; }
 .self.mirror { transform: scaleX(-1); }
-.self.wide { aspect-ratio: 4 / 3; }
-.self.mini { width: 72px; }
-@media (min-width: 700px) { .self { width: 180px; max-width: none; } .self.mini { width: 96px; } }
-/* Masih memanggil: kamera sendiri tampil penuh */
-#call.waiting .self { right: 0; bottom: 0; width: 100%; height: 100%; max-width: none; aspect-ratio: auto; border-radius: 0; }
+/* Kamera sendiri tampil penuh: saat masih memanggil, atau setelah ditukar dengan lawan bicara. */
+.self.full { inset: 0; z-index: 1; width: 100%; height: 100%; }
+
+/* Jendela kecil seperti WhatsApp: kamera sendiri, atau lawan bicara setelah ditukar.
+   Ketuk untuk menukar, geser ke pojok mana pun. */
+.pip, .tile.pip {
+  position: absolute; z-index: 3; width: 28vw; max-width: 150px; height: auto; aspect-ratio: 3 / 4;
+  border-radius: 14px; overflow: hidden; touch-action: none; cursor: grab;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .5);
+}
+.pip.wide { aspect-ratio: 4 / 3; }
+@media (min-width: 700px) { .pip, .tile.pip { width: 180px; max-width: none; } }
+#call[data-corner="br"] .pip { right: calc(12px + var(--safe-r)); bottom: calc(108px + var(--safe-b)); }
+#call[data-corner="bl"] .pip { left: calc(12px + var(--safe-l)); bottom: calc(108px + var(--safe-b)); }
+#call[data-corner="tr"] .pip { right: calc(12px + var(--safe-r)); top: calc(140px + var(--safe-t)); }
+#call[data-corner="tl"] .pip { left: calc(12px + var(--safe-l)); top: calc(84px + var(--safe-t)); }
+.pip.dragging { cursor: grabbing; }
+.pip.snapping { transition: translate .24s cubic-bezier(.2, .8, .2, 1); }
+#call.swapped .grid { z-index: 2; background: transparent; pointer-events: none; }
+#call.swapped .grid .tile.pip { pointer-events: auto; }
+.tile.pip .ph { gap: 0; }
+.tile.pip .avatar.xl { width: 56px; height: 56px; font-size: 22px; }
+.tile.pip .note { display: none; }
+#call .grid .tile.pip .label { top: 6px; left: 6px; }
 
 .call-head {
   position: absolute; z-index: 4; top: 0; left: 0; right: 0; pointer-events: none;
@@ -299,6 +313,7 @@ input.inline-input { width: 46%; max-width: 220px; height: 40px; padding: 0 10px
 .call-head p { font-size: 15px; margin-top: 2px; color: rgba(255, 255, 255, .88); text-shadow: 0 1px 3px rgba(0, 0, 0, .7); font-variant-numeric: tabular-nums; }
 
 .side { position: absolute; z-index: 4; top: calc(12px + var(--safe-t)); right: calc(12px + var(--safe-r)); display: flex; flex-direction: column; gap: 12px; }
+.side.left { right: auto; left: calc(12px + var(--safe-l)); }
 
 .dock {
   position: absolute; z-index: 4; left: 50%; bottom: calc(16px + var(--safe-b)); transform: translateX(-50%);

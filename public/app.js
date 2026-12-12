@@ -120,6 +120,8 @@
   // ---------------------------------------------------------------------------
   // Kualitas video
   // ---------------------------------------------------------------------------
+  const PIP_CORNERS = ['tl', 'tr', 'bl', 'br'];
+  const RING_NOTIFY_MS = 5000; // sama dengan server: notifikasi panggilan diulang tiap 5 detik di Android
   const PROFILES = {
     eco: { label: 'Hemat', w: 480, h: 360, fps: 15, kbps: 350, desc: '360p. Paling dingin dan irit kuota.' },
     normal: { label: 'Normal', w: 640, h: 480, fps: 24, kbps: 700, desc: '480p. Pilihan seimbang.' },
@@ -213,6 +215,7 @@
   function closeSheet(wrap, keepGuard) {
     if (!wrap || wrap.hidden) return false;
     wrap.hidden = true;
+    if (wrap.id === 'settingsSheet') stopPreview();
     if (!keepGuard && !S.call) guardOff();
     const back = sheetReturn;
     sheetReturn = null;
@@ -753,11 +756,35 @@
     }
   }
 
+  /** Pilihan nada dering. Mengetuk pilihan (juga yang sudah terpilih) memutar contohnya sekali. */
+  function renderRingtoneList() {
+    const box = $('#ringtoneList');
+    box.textContent = '';
+    const current = ringtoneName();
+    for (const [key, r] of Object.entries(RINGTONES)) {
+      const row = el('label', 'row');
+      const main = el('span', 'row-main');
+      main.append(el('span', 'row-title', r.label), el('span', 'row-sub', r.desc));
+      const radio = el('input', 'radio');
+      radio.type = 'radio';
+      radio.name = 'ringtone';
+      radio.value = key;
+      radio.checked = key === current;
+      radio.addEventListener('click', () => {
+        store.set('ringtone', key);
+        previewRingtone(key);
+      });
+      row.append(main, radio);
+      box.append(row);
+    }
+  }
+
   function openSettings() {
     renderQualityList($('#qualityList'), S.quality, (q) => {
       S.quality = q;
       store.set('quality', q);
     });
+    renderRingtoneList();
     renderPushState();
     $('#nameField').value = S.name;
     $('#emailText').textContent = S.email;
@@ -1218,20 +1245,23 @@
     $('#pushCard').hidden = !canEnable;
   }
 
+  /** Tutup notifikasi yang berdering. Notifikasi panggilan tak terjawab dibiarkan sampai dibaca. */
   function closeCallNotifications() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.getRegistration()
       .then((r) => r && r.getNotifications({ tag: 'vcall-call' }))
-      .then((list) => list && list.forEach((n) => n.close()))
+      .then((list) => list && list.forEach((n) => { if (!n.data || n.data.kind !== 'missed') n.close(); }))
       .catch(() => {});
   }
 
   // ---------------------------------------------------------------------------
-  // Nada dering dan nada sambung (Web Audio, tanpa file audio)
+  // Nada dering dan nada sambung. Disintesis langsung dengan Web Audio: tanpa file audio dan tanpa lagu berhak cipta.
   // ---------------------------------------------------------------------------
   let AC = null;
+  let BUS = null;
   let toneTimer = null;
   let vibTimer = null;
+  let preview = null; // { gain, timer } selama contoh nada dering diputar di Pengaturan
 
   function unlockAudio() {
     try {
@@ -1244,20 +1274,114 @@
     } catch { /* abaikan */ }
   }
 
-  function beep(freq, at, dur, vol) {
-    if (!AC || AC.state !== 'running') return;
-    const t0 = AC.currentTime + at;
-    const g = AC.createGain();
-    g.gain.setValueAtTime(0, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 0.02);
-    g.gain.setValueAtTime(vol, t0 + dur - 0.03);
-    g.gain.linearRampToValueAtTime(0, t0 + dur);
-    g.connect(AC.destination);
-    const o = AC.createOscillator();
+  /** Rantai akhir nada dering: kompresor lalu penguat, supaya keras di speaker HP yang kecil tanpa pecah.
+   *  Penguatnya diukur: puncak tiap nada dering sekitar -1 dBFS, sekitar 16 dB lebih keras dari bip versi lama. */
+  const RING_GAIN = 2.5;
+  function makeRingBus(ctx) {
+    const input = ctx.createDynamicsCompressor();
+    input.threshold.value = -26;
+    input.knee.value = 6;
+    input.ratio.value = 12;
+    input.attack.value = 0.002;
+    input.release.value = 0.12;
+    const out = ctx.createGain();
+    out.gain.value = RING_GAIN;
+    input.connect(out);
+    out.connect(ctx.destination);
+    return { input, out };
+  }
+
+  /** Jalur ke rantai keras-suara, dengan level akhir sesuai nada dering yang diputar. */
+  function ringBus(level = 1) {
+    if (!BUS || BUS.input.context !== AC) BUS = makeRingBus(AC);
+    BUS.out.gain.value = RING_GAIN * level;
+    return BUS.input;
+  }
+
+  /** Satu nada dengan awal dan akhir yang halus (tanpa bunyi "klik"). */
+  function tone(ctx, out, freq, at, dur, vol, type = 'sine') {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(vol, at + 0.01);
+    g.gain.setValueAtTime(vol, at + dur - 0.02);
+    g.gain.linearRampToValueAtTime(0, at + dur);
+    g.connect(out);
+    const o = ctx.createOscillator();
+    o.type = type;
     o.frequency.value = freq;
     o.connect(g);
-    o.start(t0);
-    o.stop(t0 + dur);
+    o.start(at);
+    o.stop(at + dur + 0.02);
+  }
+
+  /** Klasik: "kring-kring" telepon rumah. Nadanya bergantian cepat antara dua frekuensi seperti bel telepon. */
+  function ringKlasik(ctx, out, t) {
+    const STEP = 1 / 32; // 16 kali bergetar per detik
+    for (const start of [0, 0.6]) {
+      const at = t + start;
+      const dur = 0.42;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.5, at + 0.01);
+      g.gain.setValueAtTime(0.5, at + dur - 0.02);
+      g.gain.linearRampToValueAtTime(0, at + dur);
+      const soft = ctx.createBiquadFilter();
+      soft.type = 'lowpass';
+      soft.frequency.value = 4500;
+      soft.connect(g);
+      g.connect(out);
+      for (const [type, vol] of [['triangle', 1], ['square', 0.3]]) {
+        const o = ctx.createOscillator();
+        const og = ctx.createGain();
+        o.type = type;
+        og.gain.value = vol;
+        for (let i = 0; i * STEP < dur; i++) o.frequency.setValueAtTime(i % 2 ? 1400 : 1100, at + i * STEP);
+        o.connect(og);
+        og.connect(soft);
+        o.start(at);
+        o.stop(at + dur + 0.02);
+      }
+    }
+  }
+
+  /** Bilah marimba: nada dasar ditambah nada atas (4x) yang cepat hilang. */
+  function mallet(ctx, out, freq, at, vol) {
+    for (const [mul, v, decay] of [[1, vol, 0.55], [3.93, vol * 0.3, 0.1]]) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(v, at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+      g.connect(out);
+      const o = ctx.createOscillator();
+      o.frequency.value = freq * mul;
+      o.connect(g);
+      o.start(at);
+      o.stop(at + decay + 0.02);
+    }
+  }
+
+  /** Marimba: dua frase pendek yang naik (G, B, D, G). */
+  function ringMarimba(ctx, out, t) {
+    const notes = [[0, 784], [0.17, 988], [0.34, 1175], [0.51, 988], [0.9, 784], [1.07, 988], [1.24, 1175], [1.41, 1568]];
+    for (const [at, f] of notes) mallet(ctx, out, f, t + at, 0.5);
+  }
+
+  /** Digital: bip pendek bernada tinggi. */
+  function ringDigital(ctx, out, t) {
+    for (const [at, f] of [[0, 1320], [0.14, 1760], [0.28, 1320], [0.42, 1760], [0.9, 1320], [1.04, 1760], [1.18, 1320], [1.32, 1760]]) {
+      tone(ctx, out, f, t + at, 0.11, 0.45, 'triangle');
+    }
+  }
+
+  const RINGTONES = {
+    klasik: { label: 'Klasik', desc: 'Kring-kring seperti telepon rumah', period: 3000, level: 1, play: ringKlasik },
+    marimba: { label: 'Marimba', desc: 'Lembut dan bernada', period: 2800, level: 0.84, play: ringMarimba },
+    digital: { label: 'Digital', desc: 'Bip pendek bernada tinggi', period: 2500, level: 1, play: ringDigital },
+  };
+
+  function ringtoneName() {
+    const n = store.get('ringtone', 'klasik');
+    return RINGTONES[n] ? n : 'klasik';
   }
 
   function clearTone() {
@@ -1270,6 +1394,7 @@
 
   function startTone(play, period) {
     clearTone();
+    stopPreview();
     unlockAudio();
     const run = () => { if (AC && AC.state === 'running') play(); };
     if (AC && AC.state !== 'running') AC.resume().then(run).catch(() => {});
@@ -1279,27 +1404,48 @@
 
   /** Nada sambung seperti telepon di Indonesia: 425 Hz, bunyi 1 detik, jeda 4 detik. */
   function startRingback() {
-    startTone(() => beep(425, 0.05, 1.0, 0.07), 5000);
+    startTone(() => tone(AC, AC.destination, 425, AC.currentTime + 0.05, 1.0, 0.12), 5000);
   }
 
   function startRingtone() {
-    startTone(() => {
-      beep(660, 0.05, 0.18, 0.14);
-      beep(880, 0.27, 0.18, 0.14);
-      beep(660, 0.65, 0.18, 0.14);
-      beep(880, 0.87, 0.18, 0.14);
-    }, 2500);
+    const r = RINGTONES[ringtoneName()];
+    startTone(() => r.play(AC, ringBus(r.level), AC.currentTime + 0.05), r.period);
     if (navigator.vibrate) {
-      const v = () => { try { navigator.vibrate([700, 400, 700]); } catch { /* butuh sentuhan dulu */ } };
+      const v = () => { try { navigator.vibrate([900, 500, 900]); } catch { /* butuh sentuhan dulu */ } };
       v();
-      vibTimer = setInterval(v, 2500);
+      vibTimer = setInterval(v, r.period);
     }
+  }
+
+  /** Contoh nada dering di Pengaturan: diputar sekali, berhenti bila contoh lain dipilih. */
+  function previewRingtone(name) {
+    const r = RINGTONES[name];
+    if (!r || toneTimer) return; // sedang berdering sungguhan
+    stopPreview();
+    unlockAudio();
+    if (!AC) return;
+    const gain = AC.createGain();
+    gain.connect(ringBus(r.level));
+    const p = (preview = { gain, timer: null });
+    const go = () => { if (preview === p) r.play(AC, gain, AC.currentTime + 0.05); };
+    if (AC.state !== 'running') AC.resume().then(go).catch(() => {});
+    else go();
+    p.timer = setTimeout(() => { if (preview === p) stopPreview(); }, r.period);
+  }
+
+  function stopPreview() {
+    const p = preview;
+    if (!p) return;
+    preview = null;
+    clearTimeout(p.timer);
+    try { p.gain.disconnect(); } catch { /* abaikan */ }
+    if (!toneTimer && AC && AC.state === 'running') AC.suspend().catch(() => {});
   }
 
   function stopTone() {
     clearTone();
     // Mesin audio yang menyala ikut menguras baterai: istirahatkan saat tidak dipakai.
-    if (AC && AC.state === 'running') AC.suspend().catch(() => {});
+    if (!preview && AC && AC.state === 'running') AC.suspend().catch(() => {});
   }
 
   // ---------------------------------------------------------------------------
@@ -1435,6 +1581,7 @@
       micOn: true,
       camOn: video,
       hiddenPaused: false,
+      swapped: false, // true: kamera sendiri tampil besar, lawan bicara di jendela kecil
       startedAt: 0,
       timers: [],
       cpuStrikes: 0,
@@ -1581,7 +1728,10 @@
       fromName: m.fromName || 'Seseorang',
       video: !!m.video,
       withVideo: true,
+      token: m.token || '', // untuk tombol Jawab dan Tolak di notifikasi
       timer: null,
+      notified: false,
+      notifyTimer: null,
     });
     send({ type: 'ringing', to: m.from, callId: m.callId });
     closeCallNotifications();
@@ -1600,11 +1750,50 @@
       return;
     }
     startRingtone();
+    if (document.visibilityState === 'hidden') ringInBackground(inc);
     inc.timer = setTimeout(() => {
       if (S.incoming !== inc) return;
-      stopIncoming();
+      stopIncoming('missed');
       toast('Panggilan tak terjawab dari ' + inc.fromName);
     }, 50_000);
+  }
+
+  /** VCall terbuka tapi tertutup aplikasi lain: munculkan notifikasi panggilan dengan tombol Jawab dan Tolak.
+   *  Di Android diulang supaya terus berbunyi dan muncul lagi di atas aplikasi lain, seperti dari server. */
+  function ringInBackground(inc) {
+    if (inc.notified) return;
+    inc.notified = true;
+    const once = () => {
+      if (S.incoming !== inc || document.visibilityState === 'visible') {
+        clearInterval(inc.notifyTimer);
+        inc.notifyTimer = null;
+        return;
+      }
+      notifyViaWorker({ type: 'invite', callId: inc.callId, fromName: inc.fromName, video: inc.video, token: inc.token, device: S.id });
+    };
+    once();
+    if (!IS_IOS) inc.notifyTimer = setInterval(once, RING_NOTIFY_MS);
+  }
+
+  /** Notifikasi dibuat oleh service worker, sama persis dengan notifikasi dari server. Pesan dikirim langsung
+   *  (tanpa menunggu) karena iPhone membekukan halaman beberapa saat setelah pindah aplikasi. */
+  async function notifyViaWorker(payload) {
+    try {
+      if (!('serviceWorker' in navigator) || !window.Notification || Notification.permission !== 'granted') return;
+      const msg = { type: 'notify', payload };
+      if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller.postMessage(msg);
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.active) reg.active.postMessage(msg);
+    } catch { /* abaikan */ }
+  }
+
+  /** Notifikasi diusap: diam, tapi panggilan masih bisa dijawab dari aplikasi. */
+  function silenceIncoming() {
+    const inc = S.incoming;
+    if (!inc) return;
+    clearInterval(inc.notifyTimer);
+    inc.notifyTimer = null;
+    stopTone();
   }
 
   function renderIncoming() {
@@ -1617,12 +1806,21 @@
     $('#acceptBtn').setAttribute('aria-label', video ? 'Jawab dengan video' : 'Jawab tanpa video');
   }
 
-  function stopIncoming() {
+  /** outcome: 'missed', 'answered' atau 'declined' (di perangkat lain), atau kosong (ditolak di sini). */
+  function stopIncoming(outcome) {
     const inc = S.incoming;
     if (!inc) return;
     clearTimeout(inc.timer);
+    clearInterval(inc.notifyTimer);
     S.incoming = null;
     stopTone();
+    if (inc.notified && document.visibilityState === 'hidden' && outcome) {
+      // Notifikasi yang berdering diganti (tag sama) dengan keterangan akhirnya.
+      const base = { callId: inc.callId, fromName: inc.fromName, video: inc.video };
+      notifyViaWorker(outcome === 'missed' ? { ...base, type: 'missed' } : { ...base, type: 'handled', how: outcome });
+    } else {
+      closeCallNotifications();
+    }
     if (!S.call) showHome();
     if (!S.call && document.visibilityState === 'hidden') disconnect();
   }
@@ -1638,6 +1836,8 @@
     const inc = S.incoming;
     if (!inc) return;
     clearTimeout(inc.timer);
+    clearInterval(inc.notifyTimer);
+    closeCallNotifications();
     S.incoming = null;
     stopTone();
     unlockAudio();
@@ -1661,9 +1861,15 @@
   function onCancel(m) {
     if (S.incoming && S.incoming.callId === m.callId) {
       const name = S.incoming.fromName;
-      stopIncoming();
-      // Dijawab atau ditolak di perangkat lain milikmu: bukan panggilan tak terjawab.
-      if (m.reason !== 'elsewhere') toast('Panggilan tak terjawab dari ' + name);
+      if (m.reason === 'declined') {
+        stopIncoming(); // ditolak lewat tombol di notifikasi perangkat ini
+      } else if (m.reason === 'elsewhere') {
+        // Dijawab atau ditolak di perangkat lain milikmu: bukan panggilan tak terjawab.
+        stopIncoming(m.how === 'declined' ? 'declined' : 'answered');
+      } else {
+        stopIncoming('missed');
+        toast('Panggilan tak terjawab dari ' + name);
+      }
       return;
     }
     const c = S.call;
@@ -2055,11 +2261,14 @@
   // Tampilan panggilan
   // ---------------------------------------------------------------------------
   function showCall() {
+    const call = $('#call');
     $('#grid').textContent = '';
-    $('#call').classList.remove('idle', 'waiting', 'pre');
+    call.classList.remove('idle', 'waiting', 'pre', 'swapped');
+    const corner = store.get('pipCorner', 'br');
+    call.dataset.corner = PIP_CORNERS.includes(corner) ? corner : 'br';
     $('#statsBox').hidden = !store.get('stats', false);
     $('#tapToPlay').hidden = true;
-    $('#localVideo').classList.remove('mini');
+    setupMediaSession();
     show('call');
     guardOn();
     renderCall();
@@ -2071,7 +2280,6 @@
     video.autoplay = true;
     video.playsInline = true;
     video.setAttribute('playsinline', '');
-    video.disablePictureInPicture = true;
     const ph = el('div', 'ph');
     const note = el('p', 'note', 'Menghubungkan…');
     ph.append(avatar(peer.name, peer.user || peer.id, 'xl'), note);
@@ -2084,6 +2292,7 @@
     // Ketuk dua kali: video penuh (terpotong) atau utuh. Dideteksi manual supaya jalan juga di iPhone.
     let lastTap = 0;
     root.addEventListener('click', () => {
+      if (root.classList.contains('pip')) return; // jendela kecil: ketuk untuk menukar (lihat bindPip)
       const now = Date.now();
       if (now - lastTap < 350) {
         tile.manualFit = !root.classList.contains('fit');
@@ -2098,8 +2307,16 @@
 
   /** Satu lawan bicara: video tegak di layar mendatar (atau sebaliknya) ditampilkan utuh, tidak dipotong. */
   function autoFit(tile) {
-    if (tile.manualFit !== null) return;
     const v = tile.video;
+    if (v.videoWidth) tile.root.classList.toggle('wide', v.videoWidth > v.videoHeight);
+    if (tile.root.classList.contains('pip')) {
+      tile.root.classList.remove('fit'); // jendela kecil selalu terisi penuh
+      return;
+    }
+    if (tile.manualFit !== null) {
+      tile.root.classList.toggle('fit', tile.manualFit);
+      return;
+    }
     const grid = tile.root.parentNode;
     if (!v.videoWidth || !grid) return;
     let fit = false;
@@ -2203,6 +2420,7 @@
     }
     $('#callTitle').textContent = members.map((x) => x.name).join(', ') || 'Panggilan';
     showLocal();
+    layoutVideos(c, pre, selfOn);
 
     const mic = $('#micBtn');
     mic.classList.toggle('on', !c.micOn);
@@ -2213,8 +2431,184 @@
     cam.setAttribute('aria-label', c.camOn ? 'Matikan kamera' : 'Nyalakan kamera');
     $('#camIcon').setAttribute('href', c.camOn ? '#i-video' : '#i-video-off');
     $('#flipBtn').hidden = !c.camOn;
+    $('#pipBtn').hidden = !(c.startedAt && canFloat(floatVideo(c)));
+    syncMediaSession(c);
     renderAddList();
     renderStatus(true);
+  }
+
+  /** Siapa yang tampil besar dan siapa di jendela kecil. Tukar hanya untuk panggilan berdua dengan kamera menyala. */
+  function layoutVideos(c, pre, selfOn) {
+    const call = $('#call');
+    const local = $('#localVideo');
+    const peers = [...c.peers.values()];
+    const solo = peers.length === 1 && !c.invited.size ? peers[0] : null;
+    if (c.swapped && (pre || !solo || !selfOn)) c.swapped = false;
+    const swapped = !!c.swapped;
+    call.classList.toggle('swapped', swapped);
+    local.classList.toggle('full', selfOn && (pre || swapped));
+    local.classList.toggle('pip', selfOn && !pre && !swapped);
+    if (!local.classList.contains('pip')) local.style.translate = '';
+    for (const p of peers) {
+      const small = swapped && p === solo;
+      if (p.tile.root.classList.contains('pip') === small) continue;
+      p.tile.root.classList.toggle('pip', small);
+      p.tile.root.style.translate = '';
+      autoFit(p.tile);
+    }
+  }
+
+  function swapVideos() {
+    const c = S.call;
+    if (!c || !c.startedAt) return;
+    const selfOn = c.camOn && !!(S.local && S.local.getVideoTracks().length);
+    if (c.peers.size !== 1 || c.invited.size || !selfOn) return;
+    c.swapped = !c.swapped;
+    renderCall();
+    scheduleIdle();
+  }
+
+  let pipDragEnd = 0;
+
+  /** Jendela kecil: geser lalu lepas untuk memindahkannya ke pojok terdekat. Ketukan (menukar video) ditangani
+   *  di klik #call, supaya ketukan itu tidak ikut memunculkan atau menyembunyikan tombol. */
+  function bindPip() {
+    const call = $('#call');
+    let drag = null;
+    call.addEventListener('pointerdown', (e) => {
+      const pip = e.target.closest('.pip');
+      if (!pip || !S.call || drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      drag = { pip, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      try { pip.setPointerCapture(e.pointerId); } catch { /* abaikan */ }
+      pip.classList.remove('snapping');
+    });
+    call.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 8) return; // masih dianggap ketukan
+      drag.moved = true;
+      drag.pip.classList.add('dragging');
+      drag.pip.style.translate = `${Math.round(dx)}px ${Math.round(dy)}px`;
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag;
+      drag = null;
+      d.pip.classList.remove('dragging');
+      if (!d.moved) return;
+      pipDragEnd = Date.now(); // klik yang menyusul seretan bukan ketukan
+      snapPip(d.pip);
+    };
+    call.addEventListener('pointerup', end);
+    call.addEventListener('pointercancel', end);
+  }
+
+  function snapPip(pip) {
+    const call = $('#call');
+    const from = pip.getBoundingClientRect();
+    const cx = from.left + from.width / 2;
+    const cy = from.top + from.height / 2;
+    const corner = (cy < innerHeight / 2 ? 't' : 'b') + (cx < innerWidth / 2 ? 'l' : 'r');
+    call.dataset.corner = corner;
+    store.set('pipCorner', corner);
+    // Mulai dari tempat jari dilepas, lalu meluncur ke pojok yang baru.
+    pip.style.translate = '';
+    const to = pip.getBoundingClientRect();
+    pip.style.translate = `${Math.round(from.left - to.left)}px ${Math.round(from.top - to.top)}px`;
+    void pip.offsetWidth;
+    pip.classList.add('snapping');
+    pip.style.translate = '';
+    setTimeout(() => pip.classList.remove('snapping'), 300);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Jendela mengambang (Picture-in-Picture): video lawan bicara tetap tampil saat membuka aplikasi lain
+  // ---------------------------------------------------------------------------
+  const PIP_API = !!(document.pictureInPictureEnabled && window.HTMLVideoElement && HTMLVideoElement.prototype.requestPictureInPicture);
+
+  function floatVideo(c) {
+    const peers = [...c.peers.values()].filter((p) => p.connected && !p.closed);
+    const p = peers.find((x) => x.video && x.tile.video.videoWidth) || peers[0];
+    return p ? p.tile.video : null;
+  }
+
+  function canFloat(v) {
+    if (!v || store.get('pipBroken', '') === navigator.userAgent) return false;
+    if (PIP_API) return true;
+    return typeof v.webkitSupportsPresentationMode === 'function' && v.webkitSupportsPresentationMode('picture-in-picture');
+  }
+
+  async function enterFloat() {
+    const c = S.call;
+    const v = c && floatVideo(c);
+    if (!canFloat(v)) return;
+    try {
+      if (PIP_API) await v.requestPictureInPicture();
+      else v.webkitSetPresentationMode('picture-in-picture');
+    } catch (e) {
+      console.warn('[pip]', e);
+      if (e && e.name === 'NotSupportedError') {
+        // Browser ini menolak: sembunyikan tombolnya sampai browser diperbarui.
+        store.set('pipBroken', navigator.userAgent);
+        renderCall();
+      }
+      toast('Jendela mengambang tidak bisa dibuka di perangkat ini');
+    }
+  }
+
+  function exitFloat() {
+    try {
+      if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+      for (const v of document.querySelectorAll('#grid video')) {
+        if (v.webkitPresentationMode === 'picture-in-picture') v.webkitSetPresentationMode('inline');
+      }
+    } catch { /* abaikan */ }
+  }
+
+  /** Tombol di jendela mengambang (mic, kamera, akhiri), dan jendela otomatis saat pindah aplikasi bila browser
+   *  mendukungnya (Chrome). */
+  function setupMediaSession() {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    const set = (action, fn) => {
+      try { ms.setActionHandler(action, fn); } catch { /* aksi ini belum dikenal browser */ }
+    };
+    set('enterpictureinpicture', () => { enterFloat(); });
+    set('hangup', () => endCall());
+    set('togglemicrophone', () => toggleMic());
+    set('togglecamera', () => { toggleCamFromFloat(); });
+  }
+
+  /** Tombol kamera di jendela mengambang. Kamera yang dijeda karena pindah aplikasi tampil "mati" di sana; bila
+   *  diketuk, kamera benar-benar dinyalakan lagi, bukan dimatikan. */
+  async function toggleCamFromFloat() {
+    const c = S.call;
+    if (!c) return;
+    if (!c.hiddenPaused) return toggleCam();
+    c.hiddenPaused = false;
+    try {
+      await startVideoTrack();
+    } catch {
+      c.camOn = false;
+    }
+    broadcastMedia();
+    renderCall();
+  }
+
+  function syncMediaSession(c) {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    try { ms.setMicrophoneActive(c.micOn); } catch { /* abaikan */ }
+    try { ms.setCameraActive(c.camOn && !c.hiddenPaused); } catch { /* abaikan */ }
+  }
+
+  function clearMediaSession() {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    for (const a of ['enterpictureinpicture', 'hangup', 'togglemicrophone', 'togglecamera']) {
+      try { ms.setActionHandler(a, null); } catch { /* abaikan */ }
+    }
   }
 
   function renderStatus(force) {
@@ -2309,11 +2703,13 @@
     for (const t of c.timers) clearInterval(t);
     clearTimeout(S.idleTimer);
     stopTone();
+    exitFloat();
+    clearMediaSession();
     stopLocal();
     releaseWakeLock();
     closeSheet(openSheetEl(), true);
     $('#grid').textContent = '';
-    $('#call').classList.remove('idle', 'waiting', 'pre');
+    $('#call').classList.remove('idle', 'waiting', 'pre', 'swapped');
     guardOff();
     showHome();
     if (reason) toast(reason);
@@ -2391,6 +2787,7 @@
     c.hiddenPaused = true;
     stopVideoTrack();
     broadcastMedia();
+    syncMediaSession(c);
   }
 
   async function resumeVideoAfterHidden() {
@@ -2491,15 +2888,23 @@
     if (document.visibilityState === 'visible') {
       if (S.login && !S.login.confirm) pollLogin();
       closeCallNotifications();
+      if (S.incoming) {
+        clearInterval(S.incoming.notifyTimer);
+        S.incoming.notifyTimer = null;
+        S.incoming.notified = false;
+      }
       probe();
       if (S.call) {
+        exitFloat();
         resumeVideoAfterHidden();
         acquireWakeLock();
         renderStatus(true);
       }
     } else if (S.call) {
       pauseVideoWhileHidden();
-    } else if (!S.incoming) {
+    } else if (S.incoming) {
+      ringInBackground(S.incoming);
+    } else {
       // Tidak sedang menelepon: tutup koneksi supaya HP benar-benar diam. Panggilan masuk datang lewat notifikasi.
       disconnect();
     }
@@ -2563,6 +2968,7 @@
     $('#micBtn').addEventListener('click', toggleMic);
     $('#camBtn').addEventListener('click', toggleCam);
     $('#flipBtn').addEventListener('click', flipCam);
+    $('#pipBtn').addEventListener('click', () => enterFloat());
     $('#endBtn').addEventListener('click', () => endCall());
     $('#addBtn').addEventListener('click', () => {
       renderAddList(true);
@@ -2581,10 +2987,8 @@
       $('#statsBox').hidden = !on;
       if (on) $('#statsBox').textContent = 'Mengukur…';
     });
+    bindPip();
     const local = $('#localVideo');
-    local.addEventListener('click', () => {
-      if (S.call && S.call.startedAt) local.classList.toggle('mini');
-    });
     local.addEventListener('resize', () => {
       if (local.videoWidth) local.classList.toggle('wide', local.videoWidth > local.videoHeight);
     });
@@ -2596,7 +3000,12 @@
     $('#call').addEventListener('click', (e) => {
       const c = S.call;
       if (!c) return;
-      if (e.target.closest('.dock, .side, .sheet-wrap, #tapToPlay, .stats, .self')) {
+      if (e.target.closest('.pip')) {
+        if (Date.now() - pipDragEnd > 400) swapVideos();
+        scheduleIdle();
+        return;
+      }
+      if (e.target.closest('.dock, .side, .sheet-wrap, #tapToPlay, .stats')) {
         if (!e.target.closest('.sheet-wrap')) scheduleIdle();
         return;
       }
@@ -2621,7 +3030,7 @@
     document.addEventListener('pointerdown', () => {
       if (!AC) {
         unlockAudio();
-        setTimeout(() => { if (!toneTimer && AC && AC.state === 'running') AC.suspend().catch(() => {}); }, 500);
+        setTimeout(() => { if (!toneTimer && !preview && AC && AC.state === 'running') AC.suspend().catch(() => {}); }, 500);
       } else if (toneTimer) {
         unlockAudio();
       }
@@ -2664,9 +3073,15 @@
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('[sw]', e));
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (!e.data || e.data.type !== 'open-call') return;
-      if (e.data.answer) answerWhenInvited(e.data.answer);
-      probe();
+      const m = e.data;
+      if (!m) return;
+      const mine = S.incoming && S.incoming.callId === m.callId;
+      if (m.type === 'call-declined' && mine) stopIncoming();
+      else if (m.type === 'call-silenced' && mine) silenceIncoming();
+      else if (m.type === 'open-call') {
+        if (m.answer) answerWhenInvited(m.answer);
+        probe();
+      }
     });
   }
 

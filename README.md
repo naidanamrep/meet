@@ -31,7 +31,7 @@ mengirim, dan layar. VCall menekan semuanya:
 | Video di-encode oleh CPU | **H.264 diutamakan** karena dikerjakan chip khusus di iPhone dan Snapdragon. VP8 dan VP9 di iPhone dikerjakan CPU. |
 | Resolusi dan fps tinggi | Bawaan **480p 24 fps**. Mode Hemat 360p 15 fps. Kamera diatur dari sumbernya, bukan diperkecil belakangan. |
 | Bitrate besar | Maksimal 700 kbps untuk berdua. Di panggilan grup jatah tiap koneksi dipotong (70% untuk bertiga, 55% untuk berempat) dan fps maksimal 20. |
-| Kamera menyala di latar belakang | Kamera **mati otomatis** saat pindah aplikasi, lalu menyala lagi saat kembali. |
+| Kamera menyala di latar belakang | Kamera **mati otomatis** saat pindah aplikasi (juga saat memakai jendela mengambang), lalu menyala lagi saat kembali. |
 | Radio seluler terus mengirim | Suara memakai **Opus DTX**, tidak mengirim apa pun saat diam. Koneksi ke server ditutup saat VCall tidak dipakai. |
 | Video lewat server perantara | Video dan suara mengalir **langsung antar perangkat** (P2P). |
 | Layar | Latar panggilan hitam pekat (piksel OLED mati), tanpa efek blur atau animasi berat. Layar tidak mati sendiri selama panggilan. |
@@ -193,8 +193,9 @@ Buka alamat VCall (misalnya `https://vcall.domainmu.com`) di tiap perangkat.
 2. Buka VCall **dari ikon di Layar Utama**, ketuk **Masuk dengan Google**, pilih akun di Safari. Bila muncul kode 4
    angka, ketik di VCall.
 3. Ketuk **Aktifkan notifikasi**, lalu **Izinkan**. Di iPhone, notifikasi hanya bekerja dari ikon Layar Utama.
-4. Disarankan: **Pengaturan, Notifikasi, VCall**: nyalakan Suara dan pilih gaya banner **Tetap**, supaya panggilan
-   tidak terlewat.
+4. Disarankan: **Pengaturan, Notifikasi, VCall**: nyalakan **Suara**, **Layar Terkunci**, dan **Banner** dengan gaya
+   **Tetap**, supaya panggilan tidak terlewat. Bila memakai Fokus (Jangan Ganggu), tambahkan VCall ke aplikasi yang
+   diizinkan.
 5. Izinkan kamera dan mikrofon saat menelepon pertama kali. Bila izinnya ditanyakan terus, atur
    **Pengaturan, Apps, Safari, Kamera** dan **Mikrofon** ke **Izinkan**.
 
@@ -203,7 +204,9 @@ Buka alamat VCall (misalnya `https://vcall.domainmu.com`) di tiap perangkat.
 1. Di **Chrome**, ketuk **⋮**, lalu **Tambahkan ke layar utama**, lalu **Instal**.
 2. Buka dari ikon, masuk dengan Google, lalu ketuk **Aktifkan notifikasi**.
 3. Supaya notifikasi panggilan tidak ditahan sistem: **Setelan, Baterai, Konsumsi daya latar belakang, Chrome**,
-   izinkan aktivitas latar belakang. Pastikan notifikasi Chrome juga diizinkan.
+   izinkan aktivitas latar belakang.
+4. Supaya panggilan muncul di atas aplikasi lain: **Setelan, Notifikasi & bilah status, Kelola notifikasi, VCall**.
+   Nyalakan **Izinkan notifikasi**, **Banner** (notifikasi mengambang), **Layar kunci**, **Suara**, dan **Getar**.
 
 ### Xiaomi Pad 8 Pro
 
@@ -211,21 +214,42 @@ Buka alamat VCall (misalnya `https://vcall.domainmu.com`) di tiap perangkat.
 2. Buka dari ikon, masuk dengan Google, lalu ketuk **Aktifkan notifikasi**.
 3. Di HyperOS: **Setelan, Aplikasi, Kelola aplikasi, Chrome**: Penghemat baterai **Tanpa batasan**, nyalakan
    **Mulai otomatis**, dan izinkan notifikasi.
+4. Supaya panggilan muncul di atas aplikasi lain: **Setelan, Notifikasi & Pusat kontrol, Notifikasi aplikasi, VCall**.
+   Nyalakan **Notifikasi mengambang**, **Notifikasi layar kunci**, dan **Suara**.
 
-Di Android, notifikasi VCall dikirim lewat Chrome, jadi pengaturan baterai Chrome yang menentukan. Nama menu bisa sedikit
-berbeda tergantung versi sistem.
+Di Android, notifikasi VCall diterima lewat Chrome, jadi pengaturan baterai Chrome yang menentukan apakah notifikasi
+sampai. Tampilannya (mengambang, layar kunci, suara) diatur di aplikasi VCall; di beberapa versi sistem pengaturannya
+ada di Chrome. Nama menu bisa sedikit berbeda tergantung versi sistem.
 
 ## Dering dan notifikasi
 
 | Keadaan | Android (iQOO, Pad) | iPhone |
 |---|---|---|
 | VCall terbuka | Layar panggilan masuk penuh, nada dering, dan getar | Layar panggilan masuk penuh dan nada dering |
-| VCall tertutup atau layar terkunci | Notifikasi dengan tombol **Jawab** dan **Tolak**. Bunyinya diulang tiap 8 detik sampai diangkat (maksimal 45 detik) | Satu notifikasi berbunyi. Ketuk untuk membuka layar panggilan masuk |
-| Tidak diangkat | Notifikasi "Panggilan tak terjawab" | Sama |
-| Diangkat di perangkat lain dengan akun yang sama | Dering berhenti, notifikasi diganti "Panggilan dijawab di perangkat lain" | Sama |
+| VCall tertutup, layar terkunci, atau sedang membuka aplikasi lain | Notifikasi muncul di atas aplikasi lain dengan tombol **Tolak** dan **Jawab**. Notifikasi dan bunyinya diulang tiap 5 detik sampai diangkat (maksimal 45 detik) | Satu notifikasi berbunyi. Ketuk untuk membuka layar panggilan masuk |
+| Notifikasi diusap | Berhenti berdering. Pemanggil tetap menunggu, dan panggilan masih bisa dijawab dari VCall | Sama |
+| Tidak diangkat | Notifikasi "Panggilan tak terjawab", tetap ada sampai dibaca | Sama |
+| Dijawab atau ditolak di perangkat lain dengan akun yang sama | Dering berhenti, notifikasi diganti "Panggilan dijawab di perangkat lain" | Sama |
 
-Nada dering di dalam aplikasi baru bisa berbunyi setelah layar pernah disentuh sejak VCall dibuka (aturan browser).
-Saat VCall tertutup, bunyi berasal dari notifikasi sistem.
+Notifikasi dikirim dengan prioritas tinggi, jadi tetap sampai walau HP sedang hemat daya. Bila VCall yang sedang
+berdering ditutup sistem (misalnya memori penuh), server meneruskan deringnya lewat notifikasi dalam 3 detik.
+
+### Nada dering
+
+Pilih di **Pengaturan, Nada dering**. Ketuk salah satu untuk mendengar contohnya.
+
+* **Klasik:** kring-kring seperti telepon rumah (bawaan).
+* **Marimba:** lembut dan bernada, gaya nada dering HP pada umumnya.
+* **Digital:** bip pendek bernada tinggi.
+
+Nada dering dibuat langsung oleh aplikasi, tanpa file suara, dan dikeraskan dengan kompresor supaya lantang tanpa pecah.
+Aplikasi web tidak bisa memakai nada dering bawaan HP, jadi:
+
+* Di Android, keras nada dering di aplikasi mengikuti **volume media**. Saat VCall tertutup, bunyi berasal dari suara
+  notifikasi VCall, yang bisa diganti di pengaturan notifikasi VCall (bagian **Suara**).
+* Di iPhone, mode senyap juga membuat nada dering VCall senyap, seperti telepon biasa. Saat VCall tertutup, bunyinya
+  adalah suara notifikasi iPhone.
+* Nada dering di dalam aplikasi baru bisa berbunyi setelah layar pernah disentuh sejak VCall dibuka (aturan browser).
 
 ## Saat menelepon
 
@@ -233,7 +257,13 @@ Saat VCall tertutup, bunyi berasal dari notifikasi sistem.
 * Kualitas bisa diganti di tengah panggilan: **Hemat** (360p), **Normal** (480p), **HD** (720p). Bawaannya diatur di
   Pengaturan di Beranda.
 * Ketuk layar untuk memunculkan atau menyembunyikan tombol. Ketuk dua kali video untuk beralih antara penuh dan utuh.
-  Ketuk video diri sendiri untuk mengecilkannya.
+* **Ketuk jendela kecil** untuk menukar: wajahmu yang besar dan lawan bicara kecil, atau sebaliknya. Untuk panggilan
+  berdua dengan kamera menyala.
+* **Geser jendela kecil** ke pojok mana saja. Begitu dilepas, jendela menempel ke pojok terdekat dan posisinya diingat.
+* **Jendela mengambang (Android):** ketuk tombol di kiri atas sebelum membuka aplikasi lain. Video lawan bicara tetap
+  tampil di jendela kecil di atas aplikasi lain dan suara tetap jalan. Bila Chrome di HP sudah mendukungnya, jendela ini
+  muncul otomatis saat pindah aplikasi. Kameramu mati selama VCall di latar belakang supaya HP tidak panas; lawan bicara
+  melihat "Video dijeda".
 * Maksimal 4 orang per panggilan.
 * Koneksi ke server putus sebentar (misalnya pindah dari Wi-Fi ke data seluler)? Panggilan tetap jalan, dan VCall
   menyambung ulang sendiri.
@@ -284,9 +314,15 @@ Khusus Docker (`docker-compose.yml`): `DOMAIN` (profil caddy), `CLOUDFLARE_TUNNE
 
 ## Keterbatasan
 
-* **Panggilan masuk di iPhone yang VCall-nya tertutup tampil sebagai notifikasi**, bukan layar telepon penuh seperti
-  WhatsApp, dan hanya berbunyi sekali. Layar penuh itu (CallKit) hanya untuk aplikasi native.
+* **Panggilan masuk saat VCall tertutup tampil sebagai notifikasi**, bukan layar telepon penuh seperti WhatsApp, dan
+  bunyinya suara notifikasi, bukan nada dering HP. Layar telepon penuh dan nada dering sistem hanya bisa dipakai aplikasi
+  native: di Android lewat aplikasi .apk, di iPhone lewat CallKit, yang butuh Mac dan akun Apple Developer. Di iPhone
+  notifikasinya juga hanya berbunyi sekali.
 * Di iPhone, bila pindah aplikasi saat menelepon, kamera mati dan suara bisa ikut terhenti sampai kembali ke VCall.
+  Jendela mengambang juga belum diizinkan Apple untuk aplikasi web di Layar Utama; bila iPhone menolaknya, tombolnya
+  disembunyikan.
+* Notifikasi di Android butuh layanan Google Play (ROM global). Tablet ber-ROM China tanpa layanan Google tidak menerima
+  panggilan saat VCall tertutup.
 * Maksimal 4 orang per panggilan, karena setiap HP terhubung langsung ke setiap HP lain.
 * Tanpa TURN, panggilan antar dua HP yang sama-sama memakai data seluler kadang gagal tersambung.
 * Proyek Supabase gratis dijeda setelah 7 hari tanpa aktivitas. Selama dijeda, login baru gagal sampai proyek
@@ -303,9 +339,15 @@ npm test
 
 Menjalankan server sungguhan, Supabase tiruan, dan beberapa "perangkat" Chromium (ukuran layar iPhone 17, iQOO 12, dan
 Xiaomi Pad) dengan kamera palsu. Yang diuji antara lain: login Google termasuk kode 4 angka di iPhone, akun yang belum
-diundang, tambah dan terima teman, video call yang berdering di semua perangkat penerima, panggilan grup bertiga,
-koneksi putus dan server restart di tengah panggilan, keluar dari semua perangkat, dan service worker yang tidak
-tertimpa halaman "server sedang bangun". Screenshot disimpan di `test-output/`.
+diundang, tambah dan terima teman, video call yang berdering di semua perangkat penerima, menukar dan menggeser jendela
+kecil, jendela mengambang, panggilan grup bertiga, koneksi putus dan server restart di tengah panggilan, pilihan nada
+dering, notifikasi panggilan saat VCall tertutup aplikasi lain (Tolak dari notifikasi dan panggilan tak terjawab),
+keluar dari semua perangkat, dan service worker yang tidak tertimpa halaman "server sedang bangun". Screenshot disimpan
+di `test-output/`.
+
+Notifikasi push diuji dengan layanan push tiruan (`test/fake-push.js`) yang membuka isi tiap notifikasi: dicoba ulang
+saat layanan push gangguan, dering berulang di Android dan sekali di iPhone, notifikasi tak terjawab, dan dering yang
+menyusul lewat push bila VCall yang sedang berdering ditutup sistem. Tidak ada yang dikirim ke Google atau Apple.
 
 ## Struktur
 
@@ -321,4 +363,5 @@ supabase/vcall.sql     tabel dan fungsi penyimpanan di Supabase (untuk Render)
 Dockerfile, docker-compose.yml, Caddyfile, .env.example    Docker
 render.yaml            Render
 test/e2e.js            uji ujung ke ujung
+test/fake-push.js      layanan push tiruan untuk uji
 ```
