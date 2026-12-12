@@ -1,0 +1,23 @@
+{
+  "name": "vcall",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplikasi video call ringan (PWA + WebRTC P2P) dengan login Google untuk iPhone, HP, dan tablet Android",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/e2e.js",
+    "icons": "node scripts/make-icons.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/naidanamrep/meet.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}

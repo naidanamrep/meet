@@ -1,0 +1,4 @@
+# HTTPS otomatis (sertifikat Let's Encrypt) untuk DOMAIN di file .env.
+{$DOMAIN} {
+	reverse_proxy vcall:3000
+}

@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="VCall">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="description" content="Telepon video antar perangkat di rumah">
+  <title>VCall</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M15 9.5V5.5a3 3 0 0 0-5.6-1.5M9 9v2a3 3 0 0 0 4.9 2.3M18.5 11a6.5 6.5 0 0 1-1 3.4M5.5 11a6.5 6.5 0 0 0 10.4 5.2M12 17.5v4M3.5 3.5l17 17"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></symbol>
+    <symbol id="i-video-off" viewBox="0 0 24 24"><path d="M10.5 6h2.5a2.5 2.5 0 0 1 2.5 2.5v2l6-3.5v10l-1.2-.7M15.5 15.5a2.5 2.5 0 0 1-2.5 2.5H5a2.5 2.5 0 0 1-2.5-2.5v-7A2.5 2.5 0 0 1 5 6M3.5 3.5l17 17"/></symbol>
+    <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4.5 7.5h2.6l1.6-2.5h6.6l1.6 2.5h2.6a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V9.5a2 2 0 0 1 2-2z"/><path d="M9 13.5a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2M14.6 9.6v1.9h-1.9M9.4 16.4v-1.9h1.9"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><circle cx="9.5" cy="8" r="3.8"/><path d="M2.5 20.5a7 7 0 0 1 14 0M19 8v6M16 11h6"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.3 3.5h2.9l1.7 4.3-2.2 1.4a11.5 11.5 0 0 0 6.1 6.1l1.4-2.2 4.3 1.7v2.9a2 2 0 0 1-2.1 2A16.5 16.5 0 0 1 4.3 5.6a2 2 0 0 1 2-2.1z"/></symbol>
+    <symbol id="i-hangup" viewBox="0 0 24 24"><path d="M3 15.2v-2c0-.9.5-1.7 1.4-2A22 22 0 0 1 12 10a22 22 0 0 1 7.6 1.2c.9.3 1.4 1.1 1.4 2v2a1.4 1.4 0 0 1-1.7 1.4l-3-.6a1.4 1.4 0 0 1-1.1-1.4v-1.5a14 14 0 0 0-6.4 0v1.5c0 .7-.5 1.3-1.1 1.4l-3 .6A1.4 1.4 0 0 1 3 15.2z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.8"/><path d="M2 20.5a7 7 0 0 1 14 0M16 4.4a3.8 3.8 0 0 1 0 7.2M22 20.5a7 7 0 0 0-3.8-6.2"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4M8 10.5H6.5a1.5 1.5 0 0 0-1.5 1.5v7a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5H16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+    <symbol id="i-google" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></symbol>
+  </svg>
+
+  <!-- Masuk -->
+  <section id="login" class="screen setup-screen" hidden>
+    <div class="setup">
+      <img src="/icons/icon.svg" alt="" class="logo" width="64" height="64">
+      <h1>VCall</h1>
+      <p class="lead">Telepon video dengan keluarga dan teman.</p>
+      <div id="loginStart" class="stack">
+        <button id="googleBtn" class="btn google block" type="button"><svg class="g-logo" aria-hidden="true"><use href="#i-google"/></svg>Masuk dengan Google</button>
+        <p class="hint center">Hanya email yang sudah ditambahkan teman yang bisa masuk.</p>
+      </div>
+      <div id="loginWait" class="stack" hidden>
+        <p class="wait-text">Selesaikan masuk di halaman Google, lalu kembali ke sini.</p>
+        <button id="loginAgain" class="btn block" type="button">Buka halaman Google lagi</button>
+        <button id="loginCancel" class="btn ghost block" type="button">Batal</button>
+      </div>
+      <form id="codeForm" class="stack" autocomplete="off" novalidate hidden>
+        <label class="field">
+          <span>Kode dari halaman Google</span>
+          <input id="codeInput" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="4" placeholder="0000" enterkeyhint="go">
+        </label>
+        <p class="hint">Halaman setelah masuk Google menampilkan 4 angka. Kode ini memastikan yang masuk benar kamu.</p>
+        <button id="codeSubmit" class="btn primary block" type="submit">Lanjut</button>
+        <button id="codeCancel" class="btn ghost block" type="button">Batal</button>
+      </form>
+      <p id="loginError" class="error" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- Beranda -->
+  <section id="home" class="screen" hidden>
+    <header class="home-head">
+      <div>
+        <h1>VCall</h1>
+        <p id="meName" class="sub"></p>
+      </div>
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="Pengaturan"><svg class="ic"><use href="#i-sliders"/></svg></button>
+    </header>
+
+    <p id="connBanner" class="conn" role="status" hidden></p>
+
+    <div id="installCard" class="notice" hidden>
+      <div class="notice-text">
+        <p class="notice-title" id="installTitle"></p>
+        <p id="installBody"></p>
+        <ol id="installSteps" class="steps" hidden>
+          <li>Di Safari, ketuk <b>•••</b> lalu <b>Bagikan</b> <svg class="ic inline"><use href="#i-share"/></svg></li>
+          <li>Pilih <b>Tambah ke Layar Utama</b>, biarkan <b>Buka sebagai App Web</b> menyala</li>
+          <li>Buka VCall dari ikon di layar utama</li>
+        </ol>
+      </div>
+      <div class="notice-actions">
+        <button id="installLater" class="btn ghost small" type="button">Nanti</button>
+        <button id="installBtn" class="btn primary small" type="button" hidden>Pasang</button>
+      </div>
+    </div>
+
+    <div id="pushCard" class="notice" hidden>
+      <div class="notice-text">
+        <p class="notice-title">Nyalakan notifikasi</p>
+        <p>Supaya panggilan tetap masuk saat VCall ditutup.</p>
+      </div>
+      <div class="notice-actions">
+        <button id="pushBtn" class="btn primary small" type="button">Nyalakan</button>
+      </div>
+    </div>
+
+    <div id="requestBox" hidden>
+      <h2 class="section">Permintaan pertemanan</h2>
+      <ul id="requestList" class="group"></ul>
+    </div>
+
+    <div class="section-head">
+      <h2 class="section">Teman</h2>
+      <button id="addFriendBtn" class="link-btn" type="button"><svg class="ic"><use href="#i-add"/></svg>Tambah</button>
+    </div>
+    <ul id="peerList" class="group"></ul>
+    <div id="emptyPeers" class="empty" hidden>
+      <p class="empty-title">Belum ada teman</p>
+      <p>Tambahkan email Google keluarga atau teman. Setelah itu mereka bisa masuk ke VCall dan saling menelepon denganmu.</p>
+      <button id="emptyAddBtn" class="btn small primary" type="button"><svg class="ic"><use href="#i-add"/></svg>Tambah teman</button>
+    </div>
+    <button id="groupBtn" class="btn block" type="button" hidden><svg class="ic"><use href="#i-users"/></svg>Panggil semua</button>
+
+    <div id="outgoingBox" hidden>
+      <h2 class="section">Menunggu</h2>
+      <ul id="outgoingList" class="group"></ul>
+    </div>
+  </section>
+
+  <!-- Pengaturan -->
+  <div id="settingsSheet" class="sheet-wrap" hidden>
+    <div class="scrim" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="sheet-head">
+        <h2 id="settingsTitle">Pengaturan</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Tutup"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <h3 class="section">Kualitas video</h3>
+      <div id="qualityList" class="group" role="radiogroup" aria-label="Kualitas video"></div>
+      <h3 class="section">Notifikasi</h3>
+      <div class="group">
+        <div class="row">
+          <div class="row-main">
+            <p class="row-title">Panggilan masuk</p>
+            <p id="pushState" class="row-sub"></p>
+          </div>
+          <button id="pushBtn2" class="btn small" type="button" hidden>Nyalakan</button>
+        </div>
+      </div>
+      <h3 class="section">Akun</h3>
+      <div class="group">
+        <label class="row">
+          <span class="row-main">
+            <span class="row-title">Nama</span>
+            <span class="row-sub">Terlihat oleh teman</span>
+          </span>
+          <input id="nameField" class="inline-input" maxlength="24" enterkeyhint="done" autocomplete="off" aria-label="Nama">
+        </label>
+        <div class="row">
+          <span class="row-main">
+            <span class="row-title">Email</span>
+            <span id="emailText" class="row-sub"></span>
+          </span>
+        </div>
+        <button id="logoutBtn" class="row row-link danger" type="button">Keluar dari perangkat ini</button>
+        <button id="logoutAllBtn" class="row row-link danger" type="button">Keluar dari semua perangkat</button>
+      </div>
+      <p class="foot">Video dan suara dikirim langsung antar perangkat, tidak lewat server.</p>
+    </div>
+  </div>
+
+  <!-- Tambah teman -->
+  <div id="friendSheet" class="sheet-wrap" hidden>
+    <div class="scrim" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="friendTitle">
+      <div class="sheet-head">
+        <h2 id="friendTitle">Tambah teman</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Tutup"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="friendForm" class="stack sheet-body" autocomplete="off" novalidate>
+        <label class="field">
+          <span>Email Google teman</span>
+          <input id="friendEmail" type="email" inputmode="email" autocapitalize="off" spellcheck="false" placeholder="nama@gmail.com" enterkeyhint="send">
+        </label>
+        <p id="friendError" class="error" role="alert" hidden></p>
+        <button id="friendSubmit" class="btn primary block" type="submit">Tambah</button>
+      </form>
+      <div id="friendDone" class="stack sheet-body" hidden>
+        <p id="friendDoneText" class="done-text"></p>
+        <button id="friendShare" class="btn primary block" type="button"><svg class="ic"><use href="#i-share"/></svg>Kirim alamat VCall</button>
+        <button id="friendMore" class="btn ghost block" type="button">Tambah email lain</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Info teman -->
+  <div id="contactSheet" class="sheet-wrap" hidden>
+    <div class="scrim" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="contactName">
+      <div class="sheet-head">
+        <span></span>
+        <button class="icon-btn" type="button" data-close aria-label="Tutup"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="contact-card">
+        <div id="contactAvatar" class="avatar xl"></div>
+        <h2 id="contactName"></h2>
+        <p id="contactEmail" class="sub"></p>
+        <p id="contactStatus" class="sub"></p>
+        <div class="contact-calls">
+          <button id="contactVoice" class="btn" type="button"><svg class="ic"><use href="#i-phone"/></svg>Suara</button>
+          <button id="contactVideo" class="btn" type="button"><svg class="ic"><use href="#i-video"/></svg>Video</button>
+        </div>
+      </div>
+      <div class="group spaced">
+        <button id="contactRemove" class="row row-link danger" type="button">Hapus dari teman</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panggilan masuk -->
+  <section id="incoming" class="screen call-screen" hidden>
+    <div class="in-head">
+      <h2 id="inName"></h2>
+      <p id="inKind"></p>
+    </div>
+    <div id="inAvatar" class="avatar xl"></div>
+    <button id="inVideoToggle" class="chip" type="button">
+      <svg class="ic"><use id="inVideoIcon" href="#i-video-off"/></svg><span id="inVideoText">Matikan video saya</span>
+    </button>
+    <div class="in-actions">
+      <div class="act">
+        <button id="declineBtn" class="round xl red" type="button" aria-label="Tolak"><svg class="ic"><use href="#i-hangup"/></svg></button>
+        <span>Tolak</span>
+      </div>
+      <div class="act">
+        <button id="acceptBtn" class="round xl green" type="button" aria-label="Jawab"><svg class="ic"><use id="acceptIcon" href="#i-video"/></svg></button>
+        <span>Jawab</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dalam panggilan -->
+  <section id="call" class="screen call-screen" hidden>
+    <div id="grid" class="grid"></div>
+    <div id="hero" class="hero" hidden><div id="heroAvatar" class="avatar xl"></div></div>
+    <video id="localVideo" class="self" playsinline autoplay muted disablepictureinpicture hidden></video>
+
+    <header class="call-head">
+      <h2 id="callTitle"></h2>
+      <p id="callStatus"></p>
+    </header>
+    <div class="side">
+      <button id="addBtn" class="round dim" type="button" aria-label="Tambah orang"><svg class="ic"><use href="#i-add"/></svg></button>
+      <button id="flipBtn" class="round dim" type="button" aria-label="Ganti kamera depan atau belakang"><svg class="ic"><use href="#i-flip"/></svg></button>
+    </div>
+
+    <div class="dock">
+      <button id="moreBtn" class="round" type="button" aria-label="Lainnya"><svg class="ic"><use href="#i-more"/></svg></button>
+      <button id="camBtn" class="round" type="button" aria-label="Matikan kamera"><svg class="ic"><use id="camIcon" href="#i-video"/></svg></button>
+      <button id="micBtn" class="round" type="button" aria-label="Matikan mikrofon"><svg class="ic"><use id="micIcon" href="#i-mic"/></svg></button>
+      <button id="endBtn" class="round red" type="button" aria-label="Akhiri panggilan"><svg class="ic"><use href="#i-hangup"/></svg></button>
+    </div>
+
+    <pre id="statsBox" class="stats" hidden></pre>
+    <button id="tapToPlay" class="chip floating" type="button" hidden>Nyalakan suara</button>
+
+    <div id="moreSheet" class="sheet-wrap" hidden>
+      <div class="scrim" data-close></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="moreTitle">
+        <div class="sheet-head">
+          <h2 id="moreTitle">Panggilan ini</h2>
+          <button class="icon-btn" type="button" data-close aria-label="Tutup"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <h3 class="section">Kualitas video</h3>
+        <div id="callQualityList" class="group" role="radiogroup" aria-label="Kualitas video panggilan ini"></div>
+        <div class="group spaced">
+          <label class="row">
+            <span class="row-main">
+              <span class="row-title">Info koneksi</span>
+              <span class="row-sub">Codec, resolusi, dan jalur koneksi</span>
+            </span>
+            <input id="statsToggle" type="checkbox" class="switch" role="switch">
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div id="addSheet" class="sheet-wrap" hidden>
+      <div class="scrim" data-close></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="addTitle">
+        <div class="sheet-head">
+          <h2 id="addTitle">Tambah ke panggilan</h2>
+          <button class="icon-btn" type="button" data-close aria-label="Tutup"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <ul id="addList" class="group"></ul>
+        <p id="addEmpty" class="foot" hidden>Tidak ada kontak lain yang bisa ditelepon sekarang.</p>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

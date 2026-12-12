@@ -1,0 +1,25 @@
+# Blueprint Render: render.com, New, Blueprint, lalu pilih repo ini. Isi empat nilai di bawah (lihat README).
+services:
+  - type: web
+    name: vcall
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_EMAIL              # email Google pemilik, boleh lebih dari satu dipisah koma
+        sync: false
+      - key: SUPABASE_URL             # https://<proyek>.supabase.co
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY # kunci publishable (sb_publishable_...) atau anon
+        sync: false
+      - key: VCALL_DB_KEY             # kunci penyimpanan data VCall di Supabase (lihat README)
+        sync: false
+      - key: VAPID_SECRET             # dibuat otomatis; kunci notifikasi diturunkan dari sini
+        generateValue: true
+# Opsional, tambahkan nanti di Dashboard, Environment:
+#   CF_TURN_KEY_ID dan CF_TURN_API_TOKEN  (Cloudflare TURN, untuk jaringan yang memblokir koneksi langsung)

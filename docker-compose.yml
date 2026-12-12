@@ -1,0 +1,73 @@
+# VCall dengan Docker. Langkah lengkap ada di README bagian "Docker".
+#
+#   cp .env.example .env                              lalu isi
+#   docker compose --profile caddy up -d --build      HTTPS otomatis, butuh domain yang mengarah ke server ini
+#   docker compose --profile tunnel up -d --build     HTTPS lewat Cloudflare Tunnel, tanpa buka port di router
+#   docker compose up -d --build                      tanpa HTTPS, hanya untuk dicoba di http://localhost:3000
+name: vcall
+
+services:
+  vcall:
+    build: .
+    image: ${VCALL_IMAGE:-vcall:latest}   # isi VCALL_IMAGE=ghcr.io/naidanamrep/meet:latest untuk image siap pakai
+    restart: unless-stopped
+    init: true
+    environment:
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      VCALL_DB_KEY: ${VCALL_DB_KEY:-}
+      VAPID_SECRET: ${VAPID_SECRET:-}
+      CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-}
+      CF_TURN_API_TOKEN: ${CF_TURN_API_TOKEN:-}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_USERNAME: ${TURN_USERNAME:-}
+      TURN_CREDENTIAL: ${TURN_CREDENTIAL:-}
+    ports:
+      - "${VCALL_BIND:-127.0.0.1}:${VCALL_PORT:-3000}:3000"
+    volumes:
+      - vcall-data:/app/data   # pengguna, teman, perangkat, kunci notifikasi
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [caddy]
+    restart: unless-stopped
+    depends_on: [vcall]
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    depends_on: [vcall]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+volumes:
+  vcall-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,13 @@
+node_modules
+data
+test
+test-output
+scripts
+.git
+.github
+*.md
+.env
+.env.*
+docker-compose.yml
+Caddyfile
+render.yaml
