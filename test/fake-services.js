@@ -1,8 +1,12 @@
 'use strict';
 /**
- * Khusus uji (dimuat ke server lewat --require): layanan push tiruan. Permintaan server ke layanan push resmi dicegat
- * di sini, isinya dibuka dengan kunci perangkat uji (RFC 8291, aes128gcm), lalu dicatat ke stdout. Tidak ada yang
- * keluar ke internet. Alamat yang berakhiran flaky-* menjawab HTTP 503 dua kali dulu, gone-* menjawab 410.
+ * Khusus uji (dimuat ke server lewat --require): layanan luar tiruan, jadi tidak ada yang keluar ke internet.
+ *
+ * Push: permintaan ke layanan push resmi dicegat, isinya dibuka dengan kunci perangkat uji (RFC 8291, aes128gcm), lalu
+ * dicatat ke stdout. Alamat yang berakhiran flaky-* menjawab HTTP 503 dua kali dulu, gone-* menjawab 410.
+ *
+ * Cloudflare TURN: key "kunci-turn-uji" dengan secret "rahasia-turn-uji" dijawab seperti Cloudflare (daftar lengkap 6
+ * alamat TURN). Alamatnya memakai domain .invalid supaya browser uji tidak menghubungi Cloudflare sungguhan.
  */
 const crypto = require('crypto');
 
@@ -34,8 +38,36 @@ function decrypt(body) {
   return JSON.parse(plain.subarray(0, end).toString());
 }
 
+function fakeCloudflare(u, opts) {
+  const h = opts.headers || {};
+  const ok = u.pathname === '/v1/turn/keys/kunci-turn-uji/credentials/generate-ice-servers' && h.Authorization === 'Bearer rahasia-turn-uji';
+  let ttl = null;
+  try { ttl = JSON.parse(opts.body).ttl; } catch { /* abaikan */ }
+  console.log('[fake-cf] ' + JSON.stringify({ ok, ttl }));
+  if (!ok) return Response.json({ success: false, errors: [{ message: 'Unauthorized' }] }, { status: 401 });
+  const host = 'turn.cloudflare.invalid';
+  return Response.json({
+    iceServers: [
+      { urls: ['stun:stun.cloudflare.invalid:3478', 'stun:stun.cloudflare.invalid:443'] },
+      {
+        urls: [
+          `turn:${host}:3478?transport=udp`,
+          `turn:${host}:3478?transport=tcp`,
+          `turns:${host}:5349?transport=tcp`,
+          `turn:${host}:443?transport=udp`,
+          `turn:${host}:80?transport=tcp`,
+          `turns:${host}:443?transport=tcp`,
+        ],
+        username: 'cf-user',
+        credential: 'cf-pass',
+      },
+    ],
+  }, { status: 201 });
+}
+
 globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(typeof url === 'string' ? url : url.url);
+  if (u.hostname === 'rtc.live.cloudflare.com') return fakeCloudflare(u, opts);
   if (u.hostname !== 'fcm.googleapis.com' && !u.hostname.endsWith('.push.apple.com')) return realFetch(url, opts);
   const to = u.pathname.split('/').pop();
   const n = (tries.get(to) || 0) + 1;

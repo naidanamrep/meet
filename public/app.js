@@ -154,6 +154,8 @@
     offlineSince: 0,
     outbox: [],
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    iceKnown: false, // daftar STUN/TURN dari server sudah diterima
+    turnTest: null, // uji jalur cadangan di Pengaturan: null | running | ok | fail
     vapidKey: null,
     peers: [], // teman (id = email)
     requests: [], // permintaan pertemanan yang masuk
@@ -786,6 +788,8 @@
     });
     renderRingtoneList();
     renderPushState();
+    if (S.turnTest !== 'running') S.turnTest = null; // hasil uji lama bisa sudah tidak berlaku (pindah jaringan)
+    renderTurnState();
     $('#nameField').value = S.name;
     $('#emailText').textContent = S.email;
     openSheet($('#settingsSheet'));
@@ -1096,6 +1100,7 @@
       case 'bye': return onPeerLeft(m.callId, m.from);
       case 'signal': return queueSignal(m);
       case 'media': return onMedia(m);
+      case 'ice': return setIceServers(m.iceServers);
       default: return undefined;
     }
   }
@@ -1105,7 +1110,7 @@
     S.retry = 0;
     S.conn = 'online';
     clearTimeout(S.connectTimer);
-    if (Array.isArray(m.iceServers) && m.iceServers.length) S.iceServers = m.iceServers;
+    setIceServers(m.iceServers);
     S.vapidKey = m.vapidPublicKey || null;
     S.bootId = m.bootId || null;
     S.serverNote = '';
@@ -1243,6 +1248,66 @@
     $('#pushState').textContent = text;
     $('#pushBtn2').hidden = !canEnable;
     $('#pushCard').hidden = !canEnable;
+  }
+
+  /** Daftar STUN/TURN dari server: saat tersambung, lalu tiap 12 jam karena kredensial TURN punya masa berlaku. */
+  function setIceServers(list) {
+    if (Array.isArray(list) && list.length) S.iceServers = list;
+    S.iceKnown = true;
+    if (S.turnTest !== 'running') S.turnTest = null;
+    if (!$('#settingsSheet').hidden) renderTurnState();
+  }
+
+  /** Tanpa TURN, panggilan lewat data seluler sering berhenti di "Menghubungkan…": tampilkan supaya mudah dicek. */
+  function renderTurnState() {
+    const box = $('#turnState');
+    const b = $('#turnTestBtn');
+    if (!box || !b) return; // index.html lama dari cache, app.js baru dari jaringan
+    const t = S.turnTest;
+    let text;
+    if (!S.iceKnown) text = 'Menunggu tersambung ke server.';
+    else if (!hasTurn()) text = 'Belum diatur di server. Panggilan lewat data seluler bisa gagal tersambung.';
+    else if (t === 'running') text = 'Menguji…';
+    else if (t === 'ok') text = 'Berfungsi di jaringan ini.';
+    else if (t === 'fail') text = 'Tidak bisa dihubungi dari jaringan ini. Periksa pengaturan TURN di server.';
+    else text = 'Aktif. Bila jaringan memblokir sambungan langsung, panggilan lewat jalur ini.';
+    box.textContent = text;
+    b.hidden = !S.iceKnown || !hasTurn();
+    b.disabled = t === 'running';
+  }
+
+  /**
+   * Uji dari HP ini: minta alamat relay ke server TURN, tanpa menelepon siapa pun. Berhasil berarti kredensial benar dan
+   * jaringan ini tidak memblokir jalurnya.
+   */
+  async function testTurn() {
+    if (S.turnTest === 'running') return;
+    S.turnTest = 'running';
+    renderTurnState();
+    let ok = false;
+    let pc = null;
+    try {
+      pc = new RTCPeerConnection({ iceServers: S.iceServers, iceTransportPolicy: 'relay' });
+      pc.createDataChannel('uji');
+      const found = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 10_000);
+        pc.onicecandidate = (e) => {
+          const cand = e.candidate;
+          const relay = !!cand && (cand.type === 'relay' || /\btyp relay\b/.test(cand.candidate));
+          if (cand && !relay) return;
+          clearTimeout(timer);
+          resolve(relay); // tanpa kandidat relay sampai pengumpulan selesai: gagal
+        };
+      });
+      await pc.setLocalDescription(await pc.createOffer());
+      ok = await found;
+    } catch (e) {
+      console.warn('[turn]', e);
+    } finally {
+      if (pc) pc.close();
+    }
+    S.turnTest = ok ? 'ok' : 'fail';
+    renderTurnState();
   }
 
   /** Tutup notifikasi yang berdering. Notifikasi panggilan tak terjawab dibiarkan sampai dibaca. */
@@ -2942,6 +3007,8 @@
     $('#contactRemove').addEventListener('click', removeContact);
     $('#pushBtn').addEventListener('click', enablePush);
     $('#pushBtn2').addEventListener('click', enablePush);
+    const turnBtn = $('#turnTestBtn');
+    if (turnBtn) turnBtn.addEventListener('click', testTurn);
     $('#installLater').addEventListener('click', () => {
       store.set('installLater', Date.now() + 3 * 24 * 3600 * 1000);
       renderInstall();

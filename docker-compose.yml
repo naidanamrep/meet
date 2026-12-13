@@ -4,6 +4,9 @@
 #   docker compose --profile caddy up -d --build      HTTPS otomatis, butuh domain yang mengarah ke server ini
 #   docker compose --profile tunnel up -d --build     HTTPS lewat Cloudflare Tunnel, tanpa buka port di router
 #   docker compose up -d --build                      tanpa HTTPS, hanya untuk dicoba di http://localhost:3000
+#
+# Tambahkan --profile turn untuk relay sendiri (butuh IP publik, isi TURN_SECRET), misalnya:
+#   docker compose --profile caddy --profile turn up -d --build
 name: vcall
 
 services:
@@ -22,6 +25,7 @@ services:
       CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-}
       CF_TURN_API_TOKEN: ${CF_TURN_API_TOKEN:-}
       TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
       TURN_USERNAME: ${TURN_USERNAME:-}
       TURN_CREDENTIAL: ${TURN_CREDENTIAL:-}
     ports:
@@ -66,6 +70,46 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+  # Relay sendiri (TURN), seperti server relay WhatsApp: dipakai hanya bila jaringan memblokir sambungan langsung.
+  # Hanya untuk server dengan IP publik. Lihat README bagian TURN.
+  turn:
+    image: coturn/coturn:4-alpine
+    profiles: [turn]
+    restart: unless-stopped
+    network_mode: host   # relay memakai banyak port UDP; tanpa NAT Docker lebih ringan dan stabil
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    volumes:
+      - ./turnserver.conf:/etc/coturn/vcall.conf:ro
+    # Kunci ditulis ke file sementara, bukan ke argumen, supaya tidak terlihat di daftar proses. IP publik dideteksi
+    # otomatis bila TURN_EXTERNAL_IP kosong.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        [ -n "$$TURN_SECRET" ] || { echo "TURN_SECRET kosong. Isi di .env, buat dengan: openssl rand -hex 32"; exit 1; }
+        ip="$${TURN_EXTERNAL_IP:-$$(detect-external-ip 2>/dev/null)}"
+        umask 077
+        { cat /etc/coturn/vcall.conf; echo "static-auth-secret=$$TURN_SECRET"; [ -z "$$ip" ] || echo "external-ip=$$ip"; } > /tmp/turnserver.conf
+        echo "TURN: relay siap di IP $${ip:-(tidak terdeteksi)}, port 3478"
+        exec turnserver -c /tmp/turnserver.conf --log-file=stdout
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/lib/coturn
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE   # turnserver ditandai dengan izin ini; tanpanya program tidak bisa dijalankan
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "3"
 
 volumes:
   vcall-data:

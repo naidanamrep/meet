@@ -131,51 +131,108 @@ function deviceToken(device, email) {
 // ---------------------------------------------------------------------------
 // ICE servers (STUN/TURN)
 // ---------------------------------------------------------------------------
+// Seperti WhatsApp: video dikirim langsung antar HP, dan bila jaringan (misalnya CGNAT operator seluler) memblokir,
+// lewat relay TURN. Relay hanya meneruskan paket yang tetap terenkripsi (DTLS-SRTP); isinya tidak bisa dibuka.
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478')
   .split(',').map((s) => s.trim()).filter(Boolean);
+const TURN_SECRET = (process.env.TURN_SECRET || '').trim();
+const TURN_URLS = turnUrls();
+// TURN tanpa nama pengguna dan sandi ditolak browser, dan seluruh panggilan ikut gagal: alamat seperti itu tidak dikirim.
+const OWN_TURN = TURN_URLS.length > 0 && !!(TURN_SECRET || (process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL));
+const CF_TURN = !!(process.env.CF_TURN_KEY_ID && process.env.CF_TURN_API_TOKEN);
+const TURN_TTL_S = 48 * 3600; // umur kredensial TURN, 48 jam (batas Cloudflare)
 
-let cfTurnCache = { at: 0, servers: null };
-
-/** Buang URL port 53: diblokir browser dan hanya memperlambat pengumpulan kandidat. */
-function dropPort53(server) {
-  const urls = (Array.isArray(server.urls) ? server.urls : [server.urls]).filter((u) => !/:53(\?|$)/.test(u));
-  return urls.length ? { ...server, urls } : null;
+function turnUrls() {
+  const given = (process.env.TURN_URLS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  // Alamat yang salah tulis membuat browser menolak seluruh daftar ICE, jadi panggilan gagal: abaikan saja.
+  const list = given.filter((u) => /^turns?:/i.test(u));
+  if (list.length < given.length) {
+    console.warn(`PERINGATAN: TURN_URLS harus diawali turn: atau turns:. Diabaikan: ${given.filter((u) => !list.includes(u)).join(', ')}`);
+  }
+  if (list.length || !TURN_SECRET) return list;
+  // Profil Docker "turn": relay berjalan di server yang sama dengan VCall, jadi alamatnya mengikuti PUBLIC_URL.
+  let host = '';
+  try { host = new URL(PUBLIC_URL).hostname; } catch { /* PUBLIC_URL kosong */ }
+  return host ? [`turn:${host}:3478?transport=udp`, `turn:${host}:3478?transport=tcp`] : [];
 }
 
+/**
+ * TURN sendiri, misalnya coturn di profil Docker "turn". Dengan TURN_SECRET (coturn: use-auth-secret), tiap perangkat
+ * mendapat kredensial yang habis sendiri setelah 48 jam, jadi kredensial yang tersalin dari HP tidak bisa dipakai
+ * selamanya. Tanpa TURN_SECRET dipakai TURN_USERNAME dan TURN_CREDENTIAL apa adanya.
+ */
+function ownTurn(device) {
+  if (!OWN_TURN) return null;
+  if (!TURN_SECRET) return { urls: TURN_URLS, username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL };
+  // Setelah ":" hanya label untuk log TURN: potongan hash ID perangkat, bukan email.
+  const tag = crypto.createHash('sha256').update(String(device)).digest('base64url').slice(0, 10);
+  const username = `${Math.floor(Date.now() / 1000) + TURN_TTL_S}:${tag}`;
+  return { urls: TURN_URLS, username, credential: crypto.createHmac('sha1', TURN_SECRET).update(username).digest('base64') };
+}
+
+/**
+ * Dari daftar Cloudflare cukup satu alamat per jenis jalur: UDP 3478 (paling cepat), UDP 443 (untuk jaringan yang hanya
+ * membuka port 443), TCP 80, dan TLS 443 (lolos hampir semua firewall). Tiap alamat TURN berarti satu alokasi di setiap
+ * koneksi, jadi alamat kembar (TCP 3478, TLS 5349) hanya menambah kerja. STUN Cloudflare dibuang karena sudah ada di
+ * STUN_URLS, port 53 dibuang karena diblokir browser.
+ */
+const CF_TURN_KEEP = [
+  /^turn:[^?]+:3478\?transport=udp$/i,
+  /^turn:[^?]+:443\?transport=udp$/i,
+  /^turn:[^?]+:80\?transport=tcp$/i,
+  /^turns:[^?]+:443\?transport=tcp$/i,
+];
+function trimCloudflare(list) {
+  const out = [];
+  for (const s of list) {
+    if (!s || !s.urls) continue;
+    const turn = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === 'string' && /^turns?:/i.test(u) && !/:53(\?|$)/.test(u));
+    if (!turn.length) continue;
+    const keep = turn.filter((u) => CF_TURN_KEEP.some((re) => re.test(u)));
+    out.push({ ...s, urls: keep.length ? keep : turn });
+  }
+  return out;
+}
+
+let cfTurnCache = { at: 0, servers: null, failedAt: 0 };
+let cfTurnFetch = null;
+
 async function cloudflareTurn() {
-  const keyId = process.env.CF_TURN_KEY_ID;
-  const token = process.env.CF_TURN_API_TOKEN;
-  if (!keyId || !token) return null;
-  // Kredensial berlaku 24 jam; dipakai ulang selama 12 jam.
-  if (cfTurnCache.servers && Date.now() - cfTurnCache.at < 12 * 3600 * 1000) return cfTurnCache.servers;
+  if (!CF_TURN) return null;
+  const now = Date.now();
+  // Kredensial berlaku 48 jam dan dipakai ulang selama 12 jam, jadi yang dipegang HP masih berlaku paling sedikit 36 jam.
+  if (cfTurnCache.servers && now - cfTurnCache.at < 12 * 3600 * 1000) return cfTurnCache.servers;
+  // Baru saja gagal: jangan membuat setiap perangkat yang tersambung ikut menunggu Cloudflare.
+  if (now - cfTurnCache.failedAt < 60_000) return cfTurnCache.servers;
+  if (!cfTurnFetch) cfTurnFetch = fetchCloudflareTurn().finally(() => { cfTurnFetch = null; });
+  return cfTurnFetch;
+}
+
+async function fetchCloudflareTurn() {
   try {
-    const res = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`, {
+    const keyId = encodeURIComponent(process.env.CF_TURN_KEY_ID.trim());
+    const res = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ttl: 86400 }),
+      headers: { Authorization: `Bearer ${process.env.CF_TURN_API_TOKEN.trim()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: TURN_TTL_S }),
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const list = Array.isArray(data.iceServers) ? data.iceServers : [data.iceServers];
-    const servers = list.filter(Boolean).map(dropPort53).filter(Boolean);
-    cfTurnCache = { at: Date.now(), servers };
-    return servers;
+    const servers = trimCloudflare(Array.isArray(data.iceServers) ? data.iceServers : [data.iceServers]);
+    if (!servers.length) throw new Error('jawaban tanpa alamat TURN');
+    cfTurnCache = { at: Date.now(), servers, failedAt: 0 };
   } catch (e) {
     console.warn('[turn] gagal mengambil kredensial Cloudflare TURN:', e.message);
-    return cfTurnCache.servers; // pakai yang lama bila ada
+    cfTurnCache.failedAt = Date.now();
   }
+  return cfTurnCache.servers; // bila gagal: yang lama, selama masih ada
 }
 
-async function getIceServers() {
+async function getIceServers(device) {
   const list = [{ urls: STUN_URLS }];
-  if (process.env.TURN_URLS) {
-    list.push({
-      urls: process.env.TURN_URLS.split(',').map((s) => s.trim()).filter(Boolean),
-      username: process.env.TURN_USERNAME || '',
-      credential: process.env.TURN_CREDENTIAL || '',
-    });
-  }
+  const own = ownTurn(device);
+  if (own) list.push(own);
   const cf = await cloudflareTurn();
   if (cf) list.push(...cf);
   return list;
@@ -1194,7 +1251,7 @@ async function onHello(ws, m) {
   online.set(id, me);
   touchDevice(id);
 
-  const iceServers = await getIceServers();
+  const iceServers = await getIceServers(id);
   if (online.get(id) !== me) return me; // tersambung lagi dari koneksi lain selagi menunggu
   sendWs(ws, {
     type: 'welcome',
@@ -1330,8 +1387,39 @@ server.listen(PORT, HOST, () => {
   if (process.env.RENDER && storage.name === 'file') {
     console.warn('PERINGATAN: VCALL_DB_KEY belum diisi. Di Render gratis data hilang setiap server tidur.');
   }
+  checkTurn();
 });
 loadState();
+
+/** Saat menyala: pastikan TURN siap. Tanpa TURN, panggilan lewat data seluler sering berhenti di "Menghubungkan…". */
+async function checkTurn() {
+  if (TURN_URLS.length) {
+    if (TURN_SECRET) console.log(`TURN: server sendiri (${TURN_URLS.join(', ')}), kredensial sementara dari TURN_SECRET.`);
+    else if (process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) console.log(`TURN: server sendiri (${TURN_URLS.join(', ')}).`);
+    else console.warn('PERINGATAN: TURN_URLS diabaikan karena tanpa TURN_SECRET, atau tanpa TURN_USERNAME dan TURN_CREDENTIAL.');
+  } else if (TURN_SECRET) {
+    console.warn('PERINGATAN: TURN_SECRET diisi, tetapi TURN_URLS kosong. Lihat README, bagian TURN.');
+  }
+  if (CF_TURN) {
+    const cf = await cloudflareTurn();
+    if (cf && cf.length) console.log('TURN: Cloudflare aktif.');
+    else console.warn('PERINGATAN: Cloudflare TURN gagal. Periksa CF_TURN_KEY_ID (key ID) dan CF_TURN_API_TOKEN (secret).');
+  }
+  if (!OWN_TURN && !CF_TURN) {
+    console.warn('PERINGATAN: TURN belum diatur. Panggilan lewat data seluler sering gagal tersambung. Lihat README, bagian TURN.');
+  }
+}
+
+// Kredensial TURN habis setelah 48 jam. Perangkat yang lama tersambung, misalnya tablet yang VCall-nya terus terbuka,
+// mendapat kredensial baru setiap 12 jam.
+const iceTimer = setInterval(async () => {
+  if (!OWN_TURN && !CF_TURN) return;
+  for (const me of [...online.values()]) {
+    const iceServers = await getIceServers(me.id);
+    if (online.get(me.id) === me) sendWs(me.ws, { type: 'ice', iceServers });
+  }
+}, 12 * 3600 * 1000);
+iceTimer.unref();
 
 let shuttingDown = false;
 async function shutdown() {

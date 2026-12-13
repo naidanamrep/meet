@@ -149,6 +149,16 @@
           <button id="pushBtn2" class="btn small" type="button" hidden>Nyalakan</button>
         </div>
       </div>
+      <h3 class="section">Koneksi</h3>
+      <div class="group">
+        <div class="row">
+          <div class="row-main">
+            <p class="row-title">Jalur cadangan (TURN)</p>
+            <p id="turnState" class="row-sub" aria-live="polite"></p>
+          </div>
+          <button id="turnTestBtn" class="btn small" type="button" hidden>Uji</button>
+        </div>
+      </div>
       <h3 class="section">Akun</h3>
       <div class="group">
         <label class="row">
@@ -167,7 +177,7 @@
         <button id="logoutBtn" class="row row-link danger" type="button">Keluar dari perangkat ini</button>
         <button id="logoutAllBtn" class="row row-link danger" type="button">Keluar dari semua perangkat</button>
       </div>
-      <p class="foot">Video dan suara dikirim langsung antar perangkat, tidak lewat server.</p>
+      <p class="foot">Video dan suara terenkripsi dan dikirim langsung antar perangkat. Bila jaringan memblokir, panggilan lewat jalur cadangan yang tidak bisa membuka isinya.</p>
     </div>
   </div>
 

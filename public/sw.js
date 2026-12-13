@@ -1,7 +1,7 @@
 /* VCall service worker: notifikasi panggilan masuk, dan cache kecil supaya aplikasi cepat terbuka. */
 'use strict';
 
-const CACHE = 'vcall-v4';
+const CACHE = 'vcall-v5';
 const SHELL = [
   '/',
   '/style.css',

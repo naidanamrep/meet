@@ -28,7 +28,7 @@ const NAMES = {
   'orang.asing@example.com': 'Orang Asing',
 };
 const OUT = path.join(__dirname, '..', 'test-output');
-// Kunci "perangkat" untuk layanan push tiruan (test/fake-push.js): isi notifikasi dari server bisa dibuka dan diperiksa.
+// Kunci "perangkat" untuk layanan push tiruan (test/fake-services.js): isi notifikasi dari server bisa dibuka dan diperiksa.
 const pushEcdh = crypto.createECDH('prime256v1');
 pushEcdh.generateKeys();
 const PUSH_KEY = { priv: pushEcdh.getPrivateKey('base64url'), pub: pushEcdh.getPublicKey('base64url'), auth: crypto.randomBytes(16).toString('base64url') };
@@ -140,7 +140,7 @@ const fakeServer = http.createServer(async (req, res) => {
 let dataDir = '';
 
 function startServer(extraEnv = {}, port = PORT) {
-  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fake-push.js'), path.join(__dirname, '..', 'server.js')], {
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fake-services.js'), path.join(__dirname, '..', 'server.js')], {
     env: {
       ...process.env,
       FAKE_PUSH_KEY: JSON.stringify(PUSH_KEY),
@@ -148,7 +148,9 @@ function startServer(extraEnv = {}, port = PORT) {
       DATA_DIR: dataDir,
       STUN_URLS: 'stun:127.0.0.1:3478',
       CF_TURN_KEY_ID: '',
+      CF_TURN_API_TOKEN: '',
       TURN_URLS: '',
+      TURN_SECRET: '',
       PUBLIC_URL: '',
       RENDER_EXTERNAL_URL: '',
       SUPABASE_URL: `http://localhost:${FAKE_PORT}`,
@@ -391,6 +393,78 @@ async function shot(page, file) {
   await page.screenshot({ path: path.join(OUT, file) });
 }
 
+/** Uji yang butuh program yang tidak terpasang: dicatat sebagai dilewati, bukan lulus. */
+function skip(name, why) {
+  results.push(`- ${name}: dilewati, ${why}`);
+  console.log(results[results.length - 1]);
+}
+
+// ---------------------------------------------------------------------------
+// Relay TURN lokal (coturn), bila terpasang: membuktikan panggilan tetap tersambung lewat relay
+// ---------------------------------------------------------------------------
+const TURN_PORT = 3479;
+const TURN_SECRET = crypto.randomBytes(16).toString('hex');
+const TURN_URLS = `turn:127.0.0.1:${TURN_PORT}?transport=udp,turn:127.0.0.1:${TURN_PORT}?transport=tcp`;
+
+function startTurn() {
+  const bin = (process.env.PATH || '').split(path.delimiter).map((d) => path.join(d, 'turnserver')).find((f) => {
+    try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; }
+  });
+  if (!bin) return null;
+  // Berbeda dari turnserver.conf produksi: relay ke 127.0.0.1 diizinkan karena kedua "HP" ada di komputer ini.
+  const child = spawn(bin, [
+    '-n', '--listening-ip=127.0.0.1', `--listening-port=${TURN_PORT}`, '--relay-ip=127.0.0.1', '--min-port=49300',
+    '--max-port=49400', '--use-auth-secret', `--static-auth-secret=${TURN_SECRET}`, '--realm=vcall', '--fingerprint',
+    '--no-tls', '--no-cli', '--allow-loopback-peers', '--log-file=stdout', '--simple-log',
+    `--pidfile=${path.join(os.tmpdir(), `vcall-turn-${process.pid}.pid`)}`,
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child.log = '';
+  child.stdout.on('data', (d) => { child.log += d; });
+  child.stderr.on('data', (d) => { child.log += d; });
+  child.exited = new Promise((r) => child.on('exit', r));
+  return child;
+}
+
+async function turnReady(child) {
+  for (let i = 0; i < 100 && child.exitCode === null; i++) {
+    if (/initialization done/i.test(child.log)) return;
+    await sleep(50);
+  }
+  throw new Error('relay lokal tidak menyala:\n' + child.log.slice(-1500));
+}
+
+/** Seperti jaringan yang memblokir sambungan langsung: perangkat hanya boleh memakai relay TURN. */
+const forceRelay = (page, on) => page.evaluate((on) => {
+  if (!window.__realPC) window.__realPC = window.RTCPeerConnection;
+  const Real = window.__realPC;
+  if (!on) {
+    window.RTCPeerConnection = Real;
+    return;
+  }
+  const RelayOnly = function RTCPeerConnection(cfg = {}, ...rest) { return new Real({ ...cfg, iceTransportPolicy: 'relay' }, ...rest); };
+  RelayOnly.prototype = Real.prototype;
+  Object.setPrototypeOf(RelayOnly, Real);
+  window.RTCPeerConnection = RelayOnly;
+}, on);
+
+/** Jenis kandidat jalur yang dipakai: [lokal, lawan], misalnya ['relay', 'relay']. */
+const routeOf = (page) => page.evaluate(async () => {
+  const peer = [...window.__vcall.state.call.peers.values()][0];
+  const stats = [...(await peer.pc.getStats()).values()];
+  const byId = new Map(stats.map((x) => [x.id, x]));
+  const t = stats.find((x) => x.type === 'transport' && x.selectedCandidatePairId);
+  const pair = t && byId.get(t.selectedCandidatePairId);
+  return pair ? [byId.get(pair.localCandidateId).candidateType, byId.get(pair.remoteCandidateId).candidateType] : null;
+});
+
+const logSince = (from, text, ms = 6000) => (async () => {
+  for (let i = 0; i < ms / 50; i++) {
+    if (serverLog.slice(from).includes(text)) return serverLog.slice(from);
+    await sleep(50);
+  }
+  throw new Error('tidak ada di log server: ' + text);
+})();
+
 // ---------------------------------------------------------------------------
 (async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcall-test-'));
@@ -404,6 +478,7 @@ async function shot(page, file) {
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
   });
 
+  let turnProc = null;
   try {
     // ----- HTTP -----
     await step('HTTP: halaman, header keamanan, gzip, ETag, path traversal, permintaan dari situs lain ditolak', async () => {
@@ -848,6 +923,149 @@ async function shot(page, file) {
       await iqoo.waitForSelector('#settingsSheet', { state: 'hidden' });
     });
 
+    // ----- TURN: seperti WhatsApp, langsung dulu, lewat relay bila jaringan memblokir -----
+    await step('TURN belum diatur: server memperingatkan, Pengaturan memberi tahu tanpa tombol Uji', async () => {
+      assert(serverLog.includes('PERINGATAN: TURN belum diatur.'), 'peringatan TURN tidak ada di log server');
+      await pad.click('#settingsBtn');
+      await pad.waitForSelector('#settingsSheet:not([hidden])');
+      const st = await pad.evaluate(() => ({ text: document.querySelector('#turnState').textContent, btn: document.querySelector('#turnTestBtn').hidden }));
+      assert(st.text.startsWith('Belum diatur di server.') && st.btn, 'status TURN: ' + JSON.stringify(st));
+      await pad.click('#settingsSheet .icon-btn[data-close]');
+      await pad.waitForSelector('#settingsSheet', { state: 'hidden' });
+    });
+
+    await step('TURN salah atur: diperingatkan saat server menyala, alamat rusak tidak dikirim; TURN_URLS otomatis dari PUBLIC_URL', async () => {
+      const bareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcall-bare-'));
+      const bareEnv = { SUPABASE_URL: '', SUPABASE_PUBLISHABLE_KEY: '', VCALL_DB_KEY: '', ADMIN_EMAIL: '', DATA_DIR: bareDir };
+      const run = async (env, until) => {
+        const from = serverLog.length;
+        const bare = startServer({ ...bareEnv, ...env }, BARE_PORT);
+        try {
+          return await logSince(from, until);
+        } finally {
+          bare.kill('SIGTERM');
+          await bare.exited;
+        }
+      };
+      try {
+        let log = await run({
+          PUBLIC_URL: 'https://vcall.contoh.test', TURN_SECRET: 'rahasia', CF_TURN_KEY_ID: 'kunci-salah', CF_TURN_API_TOKEN: 'rahasia-turn-uji',
+        }, 'PERINGATAN: Cloudflare TURN gagal.');
+        assert(log.includes('TURN: server sendiri (turn:vcall.contoh.test:3478?transport=udp, turn:vcall.contoh.test:3478?transport=tcp), kredensial sementara dari TURN_SECRET.'), 'alamat relay dari PUBLIC_URL tidak dipakai');
+        assert(log.includes('[turn] gagal mengambil kredensial Cloudflare TURN: HTTP 401'), 'penyebab kegagalan Cloudflare tidak dicatat');
+        // Salah tulis alamat dan akun kosong: dicatat, dan tidak dikirim ke HP (browser akan menolak seluruh daftar ICE).
+        log = await run({ TURN_URLS: 'vcall.contoh.test:3478,turn:vcall.contoh.test:3478' }, 'PERINGATAN: TURN belum diatur.');
+        assert(log.includes('PERINGATAN: TURN_URLS harus diawali turn: atau turns:. Diabaikan: vcall.contoh.test:3478'), 'alamat rusak tidak diperingatkan');
+        assert(log.includes('PERINGATAN: TURN_URLS diabaikan karena tanpa TURN_SECRET'), 'TURN tanpa akun tidak diperingatkan');
+      } finally {
+        fs.rmSync(bareDir, { recursive: true, force: true });
+      }
+    });
+
+    const turn = (turnProc = startTurn());
+    await step('TURN diatur (Cloudflare dan relay sendiri): tiap perangkat mendapat kredensial sementara 48 jam', async () => {
+      if (turn) await turnReady(turn);
+      const loads = fake.loads;
+      server.kill('SIGTERM');
+      await server.exited;
+      const from = serverLog.length;
+      server = startServer({ CF_TURN_KEY_ID: 'kunci-turn-uji', CF_TURN_API_TOKEN: 'rahasia-turn-uji', TURN_SECRET, TURN_URLS });
+      await waitReady(loads);
+      const log = await logSince(from, 'TURN: Cloudflare aktif.');
+      assert(log.includes(`TURN: server sendiri (${TURN_URLS.split(',').join(', ')}), kredensial sementara dari TURN_SECRET.`), 'log relay sendiri tidak ada');
+      assert(!log.includes('PERINGATAN'), 'ada peringatan: ' + log);
+
+      const welcomeOf = async (id) => {
+        const r = await rawLogin('kakak@example.com', id);
+        const c = rawClient(id, r.token);
+        await c.open;
+        c.welcome = await c.wait(isWelcome);
+        return c;
+      };
+      const a = await welcomeOf('kakakTurn001');
+      const b = await welcomeOf('kakakTurn002');
+      const ice = a.welcome.iceServers;
+      assert(ice.length === 3, 'jumlah server ICE: ' + JSON.stringify(ice));
+      assert(JSON.stringify(ice[0]) === JSON.stringify({ urls: ['stun:127.0.0.1:3478'] }), 'STUN: ' + JSON.stringify(ice[0]));
+      const own = ice[1];
+      assert(own.urls.join(',') === TURN_URLS, 'alamat relay sendiri: ' + own.urls);
+      const [exp, tag] = own.username.split(':');
+      const left = Number(exp) - Date.now() / 1000;
+      assert(left > 48 * 3600 - 60 && left <= 48 * 3600 + 1, 'masa berlaku kredensial (detik): ' + left);
+      assert(/^[\w-]{10}$/.test(tag), 'label pengguna TURN: ' + own.username);
+      assert(own.credential === crypto.createHmac('sha1', TURN_SECRET).update(own.username).digest('base64'), 'kredensial tidak cocok dengan TURN_SECRET');
+      const other = b.welcome.iceServers[1];
+      assert(other.username.split(':')[1] !== tag, 'dua perangkat mendapat label yang sama');
+      const cf = ice[2];
+      const host = 'turn.cloudflare.invalid';
+      const want = [`turn:${host}:3478?transport=udp`, `turn:${host}:443?transport=udp`, `turn:${host}:80?transport=tcp`, `turns:${host}:443?transport=tcp`];
+      assert(cf.urls.join(',') === want.join(','), 'alamat Cloudflare: ' + cf.urls.join(','));
+      assert(cf.username === 'cf-user' && cf.credential === 'cf-pass', 'kredensial Cloudflare tidak diteruskan');
+      const cfCalls = serverLog.slice(from).split('\n').filter((l) => l.startsWith('[fake-cf] ')).map((l) => JSON.parse(l.slice(10)));
+      assert(cfCalls.length === 1 && cfCalls[0].ok && cfCalls[0].ttl === 48 * 3600, 'Cloudflare seharusnya ditanya sekali (ttl 48 jam): ' + JSON.stringify(cfCalls));
+      for (const c of [a, b]) {
+        c.send({ type: 'logout' });
+        await c.closed;
+      }
+      for (const p of [iphone, iqoo, pad]) await waitOnline(p, 15000);
+    });
+
+    await step(`Pengaturan, Koneksi: jalur cadangan aktif, tombol Uji ${turn ? 'berhasil lewat relay lokal' : 'gagal karena relay tidak ada'}`, async () => {
+      await pad.click('#settingsBtn');
+      await pad.waitForSelector('#settingsSheet:not([hidden])');
+      const text = () => pad.evaluate(() => document.querySelector('#turnState').textContent);
+      assert((await text()) === 'Aktif. Bila jaringan memblokir sambungan langsung, panggilan lewat jalur ini.', 'status: ' + (await text()));
+      await pad.click('#turnTestBtn');
+      const want = turn ? 'Berfungsi di jaringan ini.' : 'Tidak bisa dihubungi dari jaringan ini. Periksa pengaturan TURN di server.';
+      await pad.waitForFunction((w) => document.querySelector('#turnState').textContent === w, want, { timeout: 15000 })
+        .catch(async () => { throw new Error('hasil uji: ' + (await text())); });
+      await pad.locator('#turnState').scrollIntoViewIfNeeded();
+      await shot(pad, '26-pad-jalur-cadangan.png');
+      await pad.click('#settingsSheet .icon-btn[data-close]');
+      await pad.waitForSelector('#settingsSheet', { state: 'hidden' });
+    });
+
+    const relayCall = 'Jaringan memblokir sambungan langsung: video call tetap tersambung lewat relay TURN';
+    if (!turn) {
+      skip(relayCall, 'turnserver (coturn) tidak terpasang');
+    } else {
+      await step(relayCall, async () => {
+        await forceRelay(iphone, true);
+        await forceRelay(iqoo, true);
+        try {
+          await iphone.click('#peerList li.contact:has-text("Ibu") button[aria-label^="Panggilan video"]');
+          await iqoo.waitForSelector('#incoming:not([hidden])', { timeout: 5000 });
+          await iqoo.click('#acceptBtn');
+          await waitConnected(iphone, 1, 20000);
+          await waitConnected(iqoo, 1, 20000);
+          await waitRemoteVideo(iphone);
+          await waitRemoteVideo(iqoo);
+          const routes = [await routeOf(iphone), await routeOf(iqoo)];
+          assert(routes.every((r) => r && r[0] === 'relay' && r[1] === 'relay'), 'jalur bukan relay: ' + JSON.stringify(routes));
+          // Info koneksi di menu panggilan menyebut jalurnya.
+          await showControls(iphone);
+          await iphone.click('#moreBtn');
+          await iphone.waitForSelector('#moreSheet:not([hidden])');
+          await iphone.click('#statsToggle');
+          await iphone.click('#moreSheet .icon-btn[data-close]');
+          await iphone.waitForFunction(() => document.querySelector('#statsBox').textContent.includes('Ibu: lewat TURN'), null, { timeout: 8000 });
+          await shot(iphone, '27-iphone-lewat-relay.png');
+          await showControls(iphone);
+          await iphone.click('#moreBtn');
+          await iphone.waitForSelector('#moreSheet:not([hidden])');
+          await iphone.click('#statsToggle');
+          await iphone.click('#moreSheet .icon-btn[data-close]');
+          await showControls(iphone);
+          await iphone.click('#endBtn');
+          await waitHome(iphone);
+          await waitHome(iqoo);
+        } finally {
+          await forceRelay(iphone, false);
+          await forceRelay(iqoo, false);
+        }
+      });
+    }
+
     await step('Panggilan masuk saat VCall tertutup aplikasi lain: notifikasi berdering dengan Tolak dan Jawab', async () => {
       await pad.context().grantPermissions(['notifications'], { origin: BASE });
       assert((await pad.evaluate(() => Notification.permission)) === 'granted', 'izin notifikasi');
@@ -1203,6 +1421,10 @@ async function shot(page, file) {
     await browser.close();
     server.kill('SIGTERM');
     await server.exited;
+    if (turnProc) {
+      turnProc.kill('SIGTERM');
+      await turnProc.exited;
+    }
     fakeServer.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
@@ -1213,6 +1435,8 @@ async function shot(page, file) {
     console.log(`\n${failed} uji GAGAL`);
     process.exit(1);
   }
-  console.log(`\nSemua ${results.length} uji lulus. Screenshot di test-output/`);
+  const skipped = results.filter((r) => r.startsWith('- ')).length;
+  const note = skipped ? ` (${skipped} dilewati, lihat di atas)` : '';
+  console.log(`\nSemua ${results.length - skipped} uji lulus${note}. Screenshot di test-output/`);
   process.exit(0);
 })();
