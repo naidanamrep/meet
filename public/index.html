@@ -276,6 +276,16 @@
       <button id="endBtn" class="round red" type="button" aria-label="Akhiri panggilan"><svg class="ic"><use href="#i-hangup"/></svg></button>
     </div>
 
+    <div id="waitBar" class="waitbar" role="alertdialog" aria-labelledby="waitName" hidden>
+      <div id="waitAvatar" class="avatar"></div>
+      <div class="waitbar-main">
+        <strong id="waitName"></strong>
+        <span id="waitKind"></span>
+      </div>
+      <button id="waitReject" class="chip red" type="button">Tolak</button>
+      <button id="waitAccept" class="chip green" type="button">Akhiri &amp; jawab</button>
+    </div>
+
     <pre id="statsBox" class="stats" hidden></pre>
     <button id="tapToPlay" class="chip floating" type="button" hidden>Nyalakan suara</button>
 

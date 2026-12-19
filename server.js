@@ -239,7 +239,7 @@ async function getIceServers(device) {
 }
 
 // ---------------------------------------------------------------------------
-// File statis (kecil, disajikan dari memori + gzip)
+// File statis (kecil, disajikan dari memori, sudah dipadatkan brotli dan gzip)
 // ---------------------------------------------------------------------------
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -273,17 +273,26 @@ const SECURITY_HEADERS = {
   ].join('; '),
 };
 
-const fileCache = new Map(); // path -> { mtimeMs, raw, gz, etag }
+const fileCache = new Map(); // path -> { mtimeMs, raw, br, gz, etag }
 
 function loadFile(filePath, stat) {
   const hit = fileCache.get(filePath);
   if (hit && hit.mtimeMs === stat.mtimeMs) return hit;
   const raw = fs.readFileSync(filePath);
   const ext = path.extname(filePath);
+  const packable = COMPRESSIBLE.has(ext) && raw.length > 512;
   const entry = {
     mtimeMs: stat.mtimeMs,
     raw,
-    gz: COMPRESSIBLE.has(ext) && raw.length > 512 ? zlib.gzipSync(raw, { level: 9 }) : null,
+    // Dipadatkan sekali saat file pertama diminta, lalu dipakai ulang dari memori. Brotli menang
+    // sekitar seperlima atas gzip untuk teks, dan semua browser sasaran menerimanya.
+    br: packable ? zlib.brotliCompressSync(raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    }) : null,
+    gz: packable ? zlib.gzipSync(raw, { level: 9 }) : null,
     etag: '"' + crypto.createHash('sha1').update(raw).digest('base64url').slice(0, 20) + '"',
   };
   fileCache.set(filePath, entry);
@@ -321,7 +330,11 @@ function serveStatic(req, res, pathname) {
     return res.end();
   }
   let body = file.raw;
-  if (file.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+  const accept = req.headers['accept-encoding'] || '';
+  if (file.br && /\bbr\b/.test(accept)) {
+    body = file.br;
+    headers['Content-Encoding'] = 'br';
+  } else if (file.gz && /\bgzip\b/.test(accept)) {
     body = file.gz;
     headers['Content-Encoding'] = 'gzip';
   }
@@ -939,7 +952,7 @@ async function sendPush(id, payload, stillWanted = null) {
   return false;
 }
 
-const inviteMsg = (inv) => ({ type: 'invite', callId: inv.callId, from: inv.from, user: inv.fromUser, fromName: inv.fromName, video: inv.video, token: inv.token });
+const inviteMsg = (inv) => ({ type: 'invite', callId: inv.callId, from: inv.from, user: inv.fromUser, fromName: inv.fromName, video: inv.video, token: inv.token, waiting: !!inv.waiting });
 const invitePush = (inv, id) => ({ type: 'invite', callId: inv.callId, fromName: inv.fromName, video: inv.video, token: inv.token, device: id });
 
 async function pushInvite(id, inv) {
@@ -1080,11 +1093,10 @@ async function invite(me, m) {
   const status = (s) => sendWs(me.ws, { type: 'invite-status', callId, to, status: s });
   const busy = () => sendWs(me.ws, { type: 'busy', callId, user: to, fromName: nameOfUser(to) });
   const devs = devicesOf(to);
-  for (const id of devs) {
-    const r = roomOf(id);
-    if (r === callId) return; // sudah di dalam panggilan ini
-    if (r) return busy();
-  }
+  for (const id of devs) if (roomOf(id) === callId) return; // sudah di dalam panggilan ini
+  // Perangkat yang sedang dipakai menelepon orang lain tetap diundang. Di perangkat itu panggilan ini
+  // muncul sebagai panggilan menunggu, seperti WhatsApp, bukan langsung dijawab sibuk.
+  const waiting = new Set(devs.filter((id) => roomOf(id)));
 
   const existing = groupInvites(callId, to);
   if (existing.length && existing[0][1].from === me.id) {
@@ -1110,16 +1122,20 @@ async function invite(me, m) {
   let delivered = false;
   const pushes = [];
   for (const id of devs) {
-    const inv = { ...base, acked: false, pushed: false, ackTimer: null, ringTimer: null };
+    const inv = { ...base, waiting: waiting.has(id), acked: false, pushed: false, ackTimer: null, ringTimer: null };
     invites.set(id, inv);
     const target = online.get(id);
     if (target) {
       sendWs(target.ws, inviteMsg(inv));
       delivered = true;
       // Bila perangkat tujuan "membeku" (mis. iPhone di latar belakang), kirim juga lewat notifikasi.
-      inv.ackTimer = setTimeout(() => {
-        if (invites.get(id) === inv && !inv.acked) pushInvite(id, inv);
-      }, ACK_TIMEOUT_MS);
+      // Perangkat yang sedang menelepon tidak membeku dan layarnya sudah menampilkan panggilan
+      // menunggu, jadi tidak perlu notifikasi.
+      if (!inv.waiting) {
+        inv.ackTimer = setTimeout(() => {
+          if (invites.get(id) === inv && !inv.acked) pushInvite(id, inv);
+        }, ACK_TIMEOUT_MS);
+      }
     } else {
       pushes.push(pushInvite(id, inv).then((ok) => {
         if (!ok) dropInvite(id, inv);
