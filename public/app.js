@@ -21,6 +21,29 @@
   // ---------------------------------------------------------------------------
   const $ = (s) => document.querySelector(s);
 
+  /**
+   * Aplikasi Android membungkus halaman ini dalam WebView dan memasang window.VCallNative
+   * (android/app/src/main/java/id/vcall/NativeBridge.java). Di browser biasa nilainya null dan
+   * semua yang di bawah ini tidak pernah dipanggil, jadi halamannya tetap berjalan apa adanya.
+   */
+  const native = (() => {
+    const bridge = typeof window !== 'undefined' ? window.VCallNative : null;
+    if (!bridge) return null;
+    const call = (name, ...args) => {
+      try { return typeof bridge[name] === 'function' ? bridge[name](...args) : undefined; } catch { return undefined; }
+    };
+    return {
+      version: String(call('version') || ''),
+      // Layar tidak mati selama panggilan.
+      keepAwake: (on) => call('keepAwake', !!on),
+      // Sambungan dijaga tetap hidup di latar: di dalam WebView tidak ada Web Push.
+      stayConnected: (on) => call('stayConnected', !!on),
+      // Login Google ditolak Google kalau dibuka di dalam WebView.
+      openExternal: (url) => call('openExternal', String(url)),
+      changeServer: () => call('changeServer'),
+    };
+  })();
+
   const store = {
     get(k, d) {
       try {
@@ -377,6 +400,12 @@
 
   function openLoginPage() {
     if (!S.login) return;
+    // Google menolak halaman loginnya dibuka di dalam WebView, jadi di aplikasi Android alamatnya
+    // diserahkan ke browser perangkat. Hasilnya tetap sampai lewat pollLogin saat aplikasi aktif lagi.
+    if (native) {
+      native.openExternal(S.login.url);
+      return;
+    }
     let w = null;
     try { w = window.open(S.login.url, '_blank'); } catch { /* diblokir */ }
     if (!w) location.href = S.login.url;
@@ -910,6 +939,9 @@
       return;
     }
     S.ws = ws;
+    // Di aplikasi Android, sambungan yang hidup inilah pengganti Web Push, jadi Android diberi
+    // tahu supaya prosesnya tidak dihentikan saat aplikasi tidak di layar.
+    if (native) native.stayConnected(true);
     S.authed = false;
     S.conn = 'connecting';
     S.connectAt = Date.now();
@@ -993,6 +1025,7 @@
 
   /** Tutup koneksi saat aplikasi tidak dipakai supaya HP benar-benar diam. Panggilan masuk datang lewat notifikasi. */
   function disconnect() {
+    if (native) native.stayConnected(false);
     clearTimeout(S.retryTimer);
     S.retryTimer = null;
     const ws = S.ws;
@@ -3013,6 +3046,7 @@
   }
 
   async function acquireWakeLock() {
+    if (native) native.keepAwake(true);
     try {
       if ('wakeLock' in navigator && !S.wakeLock && document.visibilityState === 'visible' && S.call) {
         const lock = await navigator.wakeLock.request('screen');
@@ -3027,6 +3061,7 @@
   }
 
   function releaseWakeLock() {
+    if (native) native.keepAwake(false);
     const lock = S.wakeLock;
     S.wakeLock = null;
     if (lock) lock.release().catch(() => {});
@@ -3111,10 +3146,13 @@
       pauseVideoWhileHidden();
     } else if (S.incoming) {
       ringInBackground(S.incoming);
-    } else {
+    } else if (!native) {
       // Tidak sedang menelepon: tutup koneksi supaya HP benar-benar diam. Panggilan masuk datang lewat notifikasi.
       disconnect();
     }
+    // Di aplikasi Android sambungan dibiarkan terbuka: WebView tidak bisa berlangganan Web Push,
+    // jadi hanya sambungan inilah yang membuat panggilan masuk tetap sampai. Layanan latar di
+    // aplikasi yang membuat Android mengizinkannya.
   }
 
   function bindUI() {
@@ -3137,6 +3175,13 @@
     $('#settingsBtn').addEventListener('click', openSettings);
     $('#nameField').addEventListener('change', saveName);
     $('#nameField').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+    // Hanya di aplikasi Android: alamat server tersimpan di aplikasinya, bukan di halaman ini.
+    const serverBtn = $('#serverBtn');
+    if (serverBtn && native) {
+      serverBtn.hidden = false;
+      $('#serverText').textContent = location.host;
+      serverBtn.addEventListener('click', () => native.changeServer());
+    }
     $('#logoutBtn').addEventListener('click', logoutClick);
     $('#logoutAllBtn').addEventListener('click', logoutAllClick);
     $('#addFriendBtn').addEventListener('click', openFriendSheet);

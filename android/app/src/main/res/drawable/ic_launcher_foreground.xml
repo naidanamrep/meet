@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kamera video VCall. Kanvas ikon adaptif 108dp; isinya di 72dp tengah supaya tidak terpotong. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37.5,42 L59,42 A7,7 0 0 1 66,49 L66,67 A7,7 0 0 1 59,74 L37.5,74 A7,7 0 0 1 30.5,67 L30.5,49 A7,7 0 0 1 37.5,42 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M70,53 L77.5,48.5 L77.5,67.5 L70,63 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.5"
+        android:strokeLineJoin="round" />
+</vector>

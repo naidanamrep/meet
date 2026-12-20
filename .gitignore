@@ -4,3 +4,11 @@ test-output/
 *.log
 .DS_Store
 .env
+
+# Kunci tanda tangan: tidak pernah masuk git.
+android/signing.properties
+android/*.jks
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

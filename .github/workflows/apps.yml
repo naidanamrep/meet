@@ -1,0 +1,91 @@
+# Membangun aplikasi VCall untuk Android dan iPhone.
+#
+#   VCall-<versi>.apk            Android, ditandatangani bila kuncinya ada di secret repo
+#   VCall-<versi>-ios-unsigned.ipa   iPhone dan iPad, harus ditandatangani dulu sebelum bisa dipasang
+#
+# .ipa keluar tanpa tanda tangan karena menandatanganinya butuh akun Apple Developer. Pasang dengan
+# AltStore atau Sideloadly, yang menandatanganinya memakai Apple ID Anda sendiri.
+#
+# Kunci Android, bila mau APK yang langsung bisa dipasang sebagai pembaruan: simpan sebagai secret
+# repo VCALL_SIGNING_STORE (isi vcall-release.jks dalam base64) dan VCALL_SIGNING_PASSWORD.
+name: Aplikasi
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    # Secret tidak bisa dibaca langsung di "if", jadi disalin ke env dulu.
+    env:
+      STORE: ${{ secrets.VCALL_SIGNING_STORE }}
+      PASSWORD: ${{ secrets.VCALL_SIGNING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Pasang kunci tanda tangan
+        if: env.STORE != ''
+        run: |
+          printf '%s' "$STORE" | base64 -d > android/vcall-release.jks
+          {
+            echo "storeFile=vcall-release.jks"
+            echo "keyAlias=vcall"
+            echo "storePassword=$PASSWORD"
+            echo "keyPassword=$PASSWORD"
+          } > android/signing.properties
+      - name: Build APK
+        run: |
+          cd android
+          ./gradlew --no-daemon assembleRelease
+      - name: Beri nama sesuai versi
+        id: name
+        run: |
+          v=$(node -p "require('./package.json').version")
+          out=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          mkdir -p out
+          cp "$out" "out/VCall-$v.apk"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: out/*.apk
+          if-no-files-found: error
+
+  # Mengompilasi aplikasi iPhone tanpa menandatanganinya. Hanya runner macOS yang punya Xcode.
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versi Xcode
+        run: xcodebuild -version
+      - name: Build tanpa tanda tangan
+        run: |
+          cd ios/App
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="$(node -p "require('../../package.json').version")" \
+            build
+      - name: Bungkus jadi .ipa
+        run: |
+          v=$(node -p "require('./package.json').version")
+          app=$(find ios/App/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          [ -n "$app" ] || { echo "::error::Tidak ada .app yang terbangun"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" out
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/out/VCall-$v-ios-unsigned.ipa" Payload)
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: out/*.ipa
+          if-no-files-found: error
