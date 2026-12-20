@@ -1,6 +1,6 @@
 {
   "name": "vcall",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Aplikasi video call ringan (PWA + WebRTC P2P) dengan login Google untuk iPhone, HP, dan tablet Android",
   "main": "server.js",

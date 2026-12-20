@@ -21,6 +21,29 @@
   // ---------------------------------------------------------------------------
   const $ = (s) => document.querySelector(s);
 
+  /**
+   * Aplikasi Android membungkus halaman ini dalam WebView dan memasang window.VCallNative
+   * (android/app/src/main/java/id/vcall/NativeBridge.java). Di browser biasa nilainya null dan
+   * semua yang di bawah ini tidak pernah dipanggil, jadi halamannya tetap berjalan apa adanya.
+   */
+  const native = (() => {
+    const bridge = typeof window !== 'undefined' ? window.VCallNative : null;
+    if (!bridge) return null;
+    const call = (name, ...args) => {
+      try { return typeof bridge[name] === 'function' ? bridge[name](...args) : undefined; } catch { return undefined; }
+    };
+    return {
+      version: String(call('version') || ''),
+      // Layar tidak mati selama panggilan.
+      keepAwake: (on) => call('keepAwake', !!on),
+      // Sambungan dijaga tetap hidup di latar: di dalam WebView tidak ada Web Push.
+      stayConnected: (on) => call('stayConnected', !!on),
+      // Login Google ditolak Google kalau dibuka di dalam WebView.
+      openExternal: (url) => call('openExternal', String(url)),
+      changeServer: () => call('changeServer'),
+    };
+  })();
+
   const store = {
     get(k, d) {
       try {
@@ -174,6 +197,7 @@
     contact: null, // email teman yang lembar infonya sedang terbuka
     serverNote: '',
     autoAnswer: null, // "Jawab" diketuk di notifikasi: angkat begitu undangannya tiba
+    waiting: null, // panggilan kedua yang menunggu selagi panggilan ini masih jalan
   };
   if (!S.id) {
     S.id = newId();
@@ -376,6 +400,12 @@
 
   function openLoginPage() {
     if (!S.login) return;
+    // Google menolak halaman loginnya dibuka di dalam WebView, jadi di aplikasi Android alamatnya
+    // diserahkan ke browser perangkat. Hasilnya tetap sampai lewat pollLogin saat aplikasi aktif lagi.
+    if (native) {
+      native.openExternal(S.login.url);
+      return;
+    }
     let w = null;
     try { w = window.open(S.login.url, '_blank'); } catch { /* diblokir */ }
     if (!w) location.href = S.login.url;
@@ -566,7 +596,9 @@
     b.type = 'button';
     b.setAttribute('aria-label', (video ? 'Panggilan video ke ' : 'Panggilan suara ke ') + p.name);
     b.append(icon(video ? 'i-video' : 'i-phone'));
-    b.disabled = !!p.inCall || !callable(p);
+    // Teman yang sedang menelepon tetap bisa ditelepon: di HP-nya panggilan ini muncul sebagai
+    // panggilan menunggu, seperti WhatsApp. Statusnya tetap ditulis supaya pemanggil tahu.
+    b.disabled = !callable(p);
     b.addEventListener('click', () => startCall([p.id], video));
     return b;
   }
@@ -907,6 +939,9 @@
       return;
     }
     S.ws = ws;
+    // Di aplikasi Android, sambungan yang hidup inilah pengganti Web Push, jadi Android diberi
+    // tahu supaya prosesnya tidak dihentikan saat aplikasi tidak di layar.
+    if (native) native.stayConnected(true);
     S.authed = false;
     S.conn = 'connecting';
     S.connectAt = Date.now();
@@ -990,6 +1025,7 @@
 
   /** Tutup koneksi saat aplikasi tidak dipakai supaya HP benar-benar diam. Panggilan masuk datang lewat notifikasi. */
   function disconnect() {
+    if (native) native.stayConnected(false);
     clearTimeout(S.retryTimer);
     S.retryTimer = null;
     const ws = S.ws;
@@ -1327,6 +1363,7 @@
   let toneTimer = null;
   let vibTimer = null;
   let preview = null; // { gain, timer } selama contoh nada dering diputar di Pengaturan
+  let waitTimer = null; // bip pelan panggilan menunggu, terpisah dari nada dering biasa
 
   function unlockAudio() {
     try {
@@ -1510,7 +1547,31 @@
   function stopTone() {
     clearTone();
     // Mesin audio yang menyala ikut menguras baterai: istirahatkan saat tidak dipakai.
-    if (!preview && AC && AC.state === 'running') AC.suspend().catch(() => {});
+    if (!preview && !waitTimer && AC && AC.state === 'running') AC.suspend().catch(() => {});
+  }
+
+  /** Bip pelan panggilan menunggu, seperti WhatsApp: dua nada pendek, diulang tiap 4 detik. Pelan
+   *  supaya tidak menutupi suara lawan bicara yang sedang ditelepon. */
+  function startWaitTone() {
+    stopWaitTone();
+    unlockAudio();
+    const beep = () => {
+      if (!AC || AC.state !== 'running') return;
+      const t = AC.currentTime + 0.05;
+      tone(AC, AC.destination, 440, t, 0.18, 0.07);
+      tone(AC, AC.destination, 440, t + 0.3, 0.18, 0.07);
+    };
+    const run = () => { if (S.waiting) beep(); };
+    if (AC && AC.state !== 'running') AC.resume().then(run).catch(() => {});
+    else run();
+    waitTimer = setInterval(run, 4000);
+    if (navigator.vibrate) { try { navigator.vibrate([120, 120, 120]); } catch { /* butuh sentuhan dulu */ } }
+  }
+
+  function stopWaitTone() {
+    clearInterval(waitTimer);
+    waitTimer = null;
+    if (!preview && !toneTimer && AC && AC.state === 'running') AC.suspend().catch(() => {});
   }
 
   // ---------------------------------------------------------------------------
@@ -1778,7 +1839,8 @@
 
   function onInvite(m) {
     if (S.call) {
-      if (S.call.id !== m.callId) send({ type: 'busy', to: m.from, callId: m.callId });
+      if (S.call.id === m.callId) return;
+      onWaitingInvite(m);
       return;
     }
     if (S.incoming) {
@@ -1821,6 +1883,105 @@
       stopIncoming('missed');
       toast('Panggilan tak terjawab dari ' + inc.fromName);
     }, 50_000);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Panggilan menunggu: seseorang menelepon selagi panggilan lain masih jalan
+  // ---------------------------------------------------------------------------
+
+  /** Undangan yang datang saat sedang menelepon. Seperti WhatsApp: berdering pelan di atas panggilan
+   *  yang sedang jalan, dengan pilihan Tolak atau Akhiri & jawab. Hanya satu yang bisa menunggu. */
+  function onWaitingInvite(m) {
+    const w = S.waiting;
+    if (w) {
+      // Undangan yang sama dikirim ulang: cukup konfirmasi lagi bahwa HP ini berdering.
+      send({ type: w.callId === m.callId ? 'ringing' : 'busy', to: m.from, callId: m.callId });
+      return;
+    }
+    const wait = (S.waiting = {
+      callId: m.callId,
+      from: m.from,
+      user: m.user || null,
+      fromName: m.fromName || 'Seseorang',
+      video: !!m.video,
+      token: m.token || '',
+      timer: null,
+    });
+    send({ type: 'ringing', to: m.from, callId: m.callId });
+    renderWaiting();
+    startWaitTone();
+    wait.timer = setTimeout(() => {
+      if (S.waiting !== wait) return;
+      stopWaiting();
+      toast('Panggilan tak terjawab dari ' + wait.fromName);
+    }, 50_000);
+  }
+
+  function renderWaiting() {
+    const w = S.waiting;
+    const bar = $('#waitBar');
+    if (!bar) return;
+    const on = !!w && !!S.call;
+    bar.hidden = !on;
+    // Jendela kecil di pojok bawah naik sedikit supaya tidak tertutup pita ini.
+    $('#call').classList.toggle('waitshown', on);
+    if (!w) return;
+    paintAvatar($('#waitAvatar'), w.fromName, w.user || w.from);
+    $('#waitName').textContent = w.fromName;
+    $('#waitKind').textContent = w.video ? 'Panggilan video menunggu' : 'Panggilan suara menunggu';
+  }
+
+  /** Berhenti menunggu tanpa mengirim apa pun (dibatalkan pemanggil, atau tak terjawab). */
+  function stopWaiting() {
+    const w = S.waiting;
+    if (!w) return;
+    clearTimeout(w.timer);
+    S.waiting = null;
+    stopWaitTone();
+    renderWaiting();
+  }
+
+  function declineWaiting() {
+    const w = S.waiting;
+    if (!w) return;
+    send({ type: 'reject', to: w.from, callId: w.callId });
+    stopWaiting();
+  }
+
+  /** Akhiri & jawab: panggilan yang sedang jalan ditutup, lalu yang menunggu diangkat. */
+  function acceptWaiting() {
+    const w = S.waiting;
+    if (!w || !S.call) return;
+    clearTimeout(w.timer);
+    S.waiting = null;
+    stopWaitTone();
+    renderWaiting();
+    endCall(null, true);
+    S.incoming = {
+      callId: w.callId,
+      from: w.from,
+      user: w.user,
+      fromName: w.fromName,
+      video: w.video,
+      withVideo: true,
+      token: w.token,
+      timer: null,
+      notified: false,
+      notifyTimer: null,
+    };
+    acceptIncoming();
+  }
+
+  /** Panggilan yang sedang jalan selesai sementara yang kedua masih berdering: pindahkan ke layar
+   *  panggilan masuk, lengkap dengan nada dering biasa, supaya masih bisa dijawab. */
+  function promoteWaiting() {
+    const w = S.waiting;
+    if (!w || S.call || S.incoming) return;
+    clearTimeout(w.timer);
+    S.waiting = null;
+    stopWaitTone();
+    renderWaiting();
+    onInvite({ type: 'invite', callId: w.callId, from: w.from, user: w.user, fromName: w.fromName, video: w.video, token: w.token });
   }
 
   /** VCall terbuka tapi tertutup aplikasi lain: munculkan notifikasi panggilan dengan tombol Jawab dan Tolak.
@@ -1924,6 +2085,12 @@
   }
 
   function onCancel(m) {
+    if (S.waiting && S.waiting.callId === m.callId) {
+      const name = S.waiting.fromName;
+      stopWaiting();
+      if (!m.reason) toast('Panggilan tak terjawab dari ' + name);
+      return;
+    }
     if (S.incoming && S.incoming.callId === m.callId) {
       const name = S.incoming.fromName;
       if (m.reason === 'declined') {
@@ -2328,7 +2495,7 @@
   function showCall() {
     const call = $('#call');
     $('#grid').textContent = '';
-    call.classList.remove('idle', 'waiting', 'pre', 'swapped');
+    call.classList.remove('idle', 'waiting', 'pre', 'swapped', 'waitshown');
     const corner = store.get('pipCorner', 'br');
     call.dataset.corner = PIP_CORNERS.includes(corner) ? corner : 'br';
     $('#statsBox').hidden = !store.get('stats', false);
@@ -2337,6 +2504,7 @@
     show('call');
     guardOn();
     renderCall();
+    renderWaiting();
   }
 
   function makeTile(peer) {
@@ -2749,7 +2917,10 @@
     c.timers.push(setInterval(() => pollStats(c), 5000));
   }
 
-  function endCall(reason) {
+  /** [handover]: panggilan lain langsung menggantikan yang ini (panggilan menunggu dijawab). Layar
+   *  panggilan tetap terbuka, jadi penjaga tombol "kembali" tidak disentuh: history.back() di
+   *  guardOff berjalan belakangan dan akan memakan entri baru yang baru saja didorong guardOn. */
+  function endCall(reason, handover) {
     const c = S.call;
     if (!c) return;
     S.call = null;
@@ -2774,12 +2945,16 @@
     releaseWakeLock();
     closeSheet(openSheetEl(), true);
     $('#grid').textContent = '';
-    $('#call').classList.remove('idle', 'waiting', 'pre', 'swapped');
+    $('#call').classList.remove('idle', 'waiting', 'pre', 'swapped', 'waitshown');
+    if (reason) toast(reason);
+    if (handover) return;
     guardOff();
     showHome();
-    if (reason) toast(reason);
+    // Panggilan kedua yang masih berdering tidak ikut hilang: pindah ke layar panggilan masuk.
+    renderWaiting();
+    promoteWaiting();
     if (document.visibilityState === 'hidden') {
-      setTimeout(() => { if (!S.call && !S.incoming && document.visibilityState === 'hidden') disconnect(); }, 1500);
+      setTimeout(() => { if (!S.call && !S.incoming && !S.waiting && document.visibilityState === 'hidden') disconnect(); }, 1500);
     }
   }
 
@@ -2871,6 +3046,7 @@
   }
 
   async function acquireWakeLock() {
+    if (native) native.keepAwake(true);
     try {
       if ('wakeLock' in navigator && !S.wakeLock && document.visibilityState === 'visible' && S.call) {
         const lock = await navigator.wakeLock.request('screen');
@@ -2885,6 +3061,7 @@
   }
 
   function releaseWakeLock() {
+    if (native) native.keepAwake(false);
     const lock = S.wakeLock;
     S.wakeLock = null;
     if (lock) lock.release().catch(() => {});
@@ -2969,10 +3146,13 @@
       pauseVideoWhileHidden();
     } else if (S.incoming) {
       ringInBackground(S.incoming);
-    } else {
+    } else if (!native) {
       // Tidak sedang menelepon: tutup koneksi supaya HP benar-benar diam. Panggilan masuk datang lewat notifikasi.
       disconnect();
     }
+    // Di aplikasi Android sambungan dibiarkan terbuka: WebView tidak bisa berlangganan Web Push,
+    // jadi hanya sambungan inilah yang membuat panggilan masuk tetap sampai. Layanan latar di
+    // aplikasi yang membuat Android mengizinkannya.
   }
 
   function bindUI() {
@@ -2995,6 +3175,13 @@
     $('#settingsBtn').addEventListener('click', openSettings);
     $('#nameField').addEventListener('change', saveName);
     $('#nameField').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+    // Hanya di aplikasi Android: alamat server tersimpan di aplikasinya, bukan di halaman ini.
+    const serverBtn = $('#serverBtn');
+    if (serverBtn && native) {
+      serverBtn.hidden = false;
+      $('#serverText').textContent = location.host;
+      serverBtn.addEventListener('click', () => native.changeServer());
+    }
     $('#logoutBtn').addEventListener('click', logoutClick);
     $('#logoutAllBtn').addEventListener('click', logoutAllClick);
     $('#addFriendBtn').addEventListener('click', openFriendSheet);
@@ -3037,6 +3224,8 @@
     $('#flipBtn').addEventListener('click', flipCam);
     $('#pipBtn').addEventListener('click', () => enterFloat());
     $('#endBtn').addEventListener('click', () => endCall());
+    $('#waitReject').addEventListener('click', declineWaiting);
+    $('#waitAccept').addEventListener('click', acceptWaiting);
     $('#addBtn').addEventListener('click', () => {
       renderAddList(true);
       openSheet($('#addSheet'));

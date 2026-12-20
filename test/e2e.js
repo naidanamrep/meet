@@ -885,11 +885,52 @@ const logSince = (from, text, ms = 6000) => (async () => {
         const li = [...document.querySelectorAll('#peerList li.contact')].find((x) => x.textContent.includes('Ibu'));
         return { disabled: [...li.querySelectorAll('button.call-btn')].every((b) => b.disabled), status: li.querySelector('.status').textContent };
       });
-      assert(row.disabled && row.status === 'Sedang di panggilan', 'baris Ibu tidak tampil sibuk: ' + JSON.stringify(row));
+      // Tombolnya tetap bisa ditekan: yang sedang menelepon mendapat panggilan menunggu.
+      assert(!row.disabled && row.status === 'Sedang di panggilan', 'baris Ibu tidak tampil sibuk: ' + JSON.stringify(row));
       await shot(pad, '22-pad-beranda.png');
       await shot(iphone, '23-iphone-panggilan-suara.png');
       await showControls(iphone);
       await iphone.click('#endBtn');
+      await waitHome(iqoo);
+    });
+
+    await step('Panggilan menunggu: Kakak menelepon Ibu yang sedang menelepon Ayah', async () => {
+      // Ayah dan Ibu tersambung dulu.
+      await iphone.click('#peerList li.contact:has-text("Ibu") button[aria-label^="Panggilan video"]');
+      await iqoo.waitForSelector('#incoming:not([hidden])', { timeout: 5000 });
+      await iqoo.click('#acceptBtn');
+      await waitConnected(iphone, 1);
+      await waitConnected(iqoo, 1);
+
+      // Kakak menelepon Ibu yang sedang sibuk: di HP Ibu muncul pita panggilan menunggu.
+      await pad.click('#peerList li.contact:has-text("Ibu") button[aria-label^="Panggilan suara"]');
+      await iqoo.waitForSelector('#waitBar:not([hidden])', { timeout: 5000 });
+      const bar = await iqoo.evaluate(() => ({
+        name: document.querySelector('#waitName').textContent,
+        kind: document.querySelector('#waitKind').textContent,
+        onCall: !document.querySelector('#call').hidden,
+      }));
+      assert(bar.name === 'Kakak' && /menunggu/.test(bar.kind) && bar.onCall,
+        'pita panggilan menunggu salah: ' + JSON.stringify(bar));
+      await pad.waitForFunction(() => document.querySelector('#callStatus').textContent === 'Berdering…', null, { timeout: 5000 });
+      await shot(iqoo, '22a-iqoo-panggilan-menunggu.png');
+
+      // Tolak: Kakak diberi tahu, panggilan Ayah dan Ibu tetap jalan.
+      await iqoo.click('#waitReject');
+      await waitHome(pad);
+      await iqoo.waitForSelector('#waitBar[hidden]', { state: 'attached', timeout: 5000 });
+      await waitConnected(iqoo, 1);
+
+      // Sekali lagi, kali ini Akhiri & jawab: panggilan lama ditutup, yang menunggu tersambung.
+      await pad.click('#peerList li.contact:has-text("Ibu") button[aria-label^="Panggilan suara"]');
+      await iqoo.waitForSelector('#waitBar:not([hidden])', { timeout: 5000 });
+      await iqoo.click('#waitAccept');
+      await waitHome(iphone);
+      await waitConnected(iqoo, 1);
+      await waitConnected(pad, 1);
+      await shot(iqoo, '22b-iqoo-setelah-akhiri-dan-jawab.png');
+      await showControls(pad);
+      await pad.click('#endBtn');
       await waitHome(iqoo);
     });
 
@@ -1189,6 +1230,11 @@ const logSince = (from, text, ms = 6000) => (async () => {
       ra.send({ type: 'join', callId: 'rawroomA0001', create: true });
       await ra.wait((m) => m.type === 'room' && m.callId === 'rawroomA0001');
       ra.send({ type: 'invite', to: RAW[1], callId: 'rawroomA0001', video: true });
+      // Sedang menelepon orang lain: undangannya tetap sampai, ditandai sebagai panggilan menunggu.
+      const waitInv = await rb3.wait((m) => m.type === 'invite' && m.callId === 'rawroomA0001');
+      assert(waitInv.waiting === true, 'undangan tidak ditandai menunggu: ' + JSON.stringify(waitInv));
+      // Perangkat yang sudah berdering untuk panggilan lain tetap dijawab sibuk.
+      rb3.send({ type: 'busy', to: waitInv.from, callId: 'rawroomA0001' });
       const busy = await ra.wait((m) => m.type === 'busy');
       assert(busy.user === RAW[1], 'sibuk dari orang yang salah: ' + JSON.stringify(busy));
       rc.close();
